@@ -11,7 +11,7 @@ import plotly.graph_objects as go
 import plotly.io as pio
 from plotly.subplots import make_subplots
 
-from cycle_dates import (BOTTOMS, GENESIS, HALVINGS, MIDTERM_YEARS, NEXT_HALVING_EST,
+from cycle_dates import (BOTTOMS, CYCLE_COLOURS, GENESIS, HALVINGS, MIDTERM_YEARS, NEXT_HALVING_EST,
                          PEAKS, SEPT_MIDTERM_HIKES)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,7 +47,42 @@ def log_ticks(values):
 # Reference turning points used to judge "now" (last three cycles).
 REF_LOWS = BOTTOMS[-3:]
 REF_TOPS = PEAKS[-3:]
-LOW_ZONE, TOP_ZONE = 0.15, 0.50  # score bands: past lows read 0.08-0.10, past tops 0.61-0.74
+LOW_ZONE, TOP_ZONE = 0.15, 0.50  # score bands: past lows read 0.05-0.10, past tops 0.6-0.95
+QS_FINE = [round(q, 2) for q in np.arange(0.01, 1.0, 0.01)]
+QS_SHOW = [0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99]
+BUBBLE_1, BUBBLE_2 = 2.5, 3.1  # exit-plan triggers: price / 20-week average
+
+
+def qfit(x, y, q):
+    """Linear quantile regression y = a + b x. For a fixed slope the best intercept is the
+    q-quantile of the residuals, so only the slope needs searching (the loss is convex)."""
+    def loss(b):
+        r = y - b * x
+        a = np.quantile(r, q)
+        u = r - a
+        return np.sum(np.maximum(q * u, (q - 1) * u)), a
+    lo, hi = 1.0, 10.0
+    for _ in range(70):
+        m1, m2 = lo + (hi - lo) / 3, hi - (hi - lo) / 3
+        if loss(m1)[0] < loss(m2)[0]:
+            hi = m2
+        else:
+            lo = m1
+    b = (lo + hi) / 2
+    return float(loss(b)[1]), float(b)
+
+
+def cycle_key(date, kind):
+    """Which cycle top a line belongs to, for the shared colour key."""
+    d = pd.Timestamp(date)
+    tops = [pd.Timestamp(x) for x in PEAKS]
+    if kind == "peak":
+        return d.year
+    if kind in ("low", "halving"):  # leads up to the next top
+        nxt = [t for t in tops if t > d]
+        return nxt[0].year if nxt else max(CYCLE_COLOURS)
+    prev = [t for t in tops if t <= d]  # midterm years and hikes follow a top
+    return prev[-1].year if prev else min(CYCLE_COLOURS)
 
 
 # ---------- data ----------
@@ -102,6 +137,16 @@ def compute(btc):
     ind["weekly"] = pd.DataFrame({"close": w, "sma20w": w.rolling(20).mean(),
                                   "ema21w": w.ewm(span=21, adjust=False).mean()})
     ind["roi1y"] = p / p.shift(365)
+    ind["ext20w"] = p / p.rolling(140).mean()  # short-term bubble: price vs 20-week average
+    w_ = p.resample("W-SUN").last().dropna()
+    qx, qy = np.log10((w_.index - G0).days.values), np.log10(w_.values)
+    ind["qfits"] = {q: qfit(qx, qy, q) for q in QS_FINE}
+    dx = np.log10((p.index - G0).days.values)
+    lines = np.vstack([ind["qfits"][q][0] + ind["qfits"][q][1] * dx for q in QS_FINE])
+    ind["qpos"] = pd.Series((np.log10(p.values)[None, :] >= lines).mean(axis=0), index=p.index)
+    qext = pd.date_range(p.index[0], last + pd.Timedelta(days=548), freq="D")
+    ex = np.log10((qext - G0).days.values)
+    ind["qbands"] = pd.DataFrame({q: 10 ** (ind["qfits"][q][0] + ind["qfits"][q][1] * ex) for q in QS_SHOW}, index=qext)
     ind["ath"] = p.cummax()
     ind["drawdown"] = p / ind["ath"] - 1
 
@@ -196,6 +241,8 @@ def signals(ind, bg, fng):
             ("Vs power-law fair value", ind["vs_fair"], "{:+.0%}", True),
             ("Vs 200-week average", ind["vs_200w"], "{:+.0%}", True),
             ("Drawdown from high", ind["drawdown"], "{:.0%}", True),
+            ("Short-term bubble (price / 20W)", ind["ext20w"], "{:.2f}x", True),
+            ("Power-law quantile", ind["qpos"], "{:.2f}", True),
             ("Puell multiple", ind.get("puell"), "{:.2f}", True)]
     if bg is not None:
         if "nupl" in bg:
@@ -237,8 +284,91 @@ def overlays(p, anchors, ends, label_fmt="%b %Y", max_days=None):
             seg = seg[:a + pd.Timedelta(days=max_days)]
         if seg.empty:
             continue
-        out.append((a.strftime(label_fmt), (seg.index - a).days.values, (seg / at(p, a)).values))
+        out.append((a.strftime(label_fmt), (seg.index - a).days.values, (seg / at(p, a)).values, a))
     return out
+
+
+def bmsb_break(ind, after):
+    """First weekly close below both the 20W SMA and the 21W EMA after a date."""
+    wk = ind["weekly"].dropna()
+    w = wk[pd.Timestamp(after):]
+    br = w[(w["close"] < w["sma20w"]) & (w["close"] < w["ema21w"])]
+    return br.index[0] if len(br) else None
+
+
+def exit_rule(ind, halving):
+    """Exit plan v1 for one halving cycle: 25% at the first of (price >= 2.5x its 20-week average
+    within halving+365..600 days) or halving+480; 25% at the first of (>= 3.1x) or halving+540;
+    50% at the first weekly close below the bull market support band after halving+450,
+    or halving+600 at the latest. Returns [(share, date, reason)]."""
+    p, ext = ind["price"], ind["ext20w"]
+    h = pd.Timestamp(halving)
+    day = lambda k: h + pd.Timedelta(days=k)  # noqa: E731
+    win = ext[day(365):day(600)]
+    out = []
+    for thr, tday in ((BUBBLE_1, 480), (BUBBLE_2, 540)):
+        hit = win[win >= thr]
+        if len(hit) and hit.index[0] < day(tday):
+            out.append((0.25, hit.index[0], f"price {thr}x its 20-week average"))
+        else:
+            out.append((0.25, day(tday), f"time: halving + {tday} days"))
+    br = bmsb_break(ind, day(450))
+    if br is not None and br < day(600):
+        out.append((0.50, br, "weekly close below the support band"))
+    else:
+        out.append((0.50, day(600), "time stop: halving + 600 days"))
+    return out
+
+
+def exit_backtest(ind):
+    p = ind["price"]
+    res = []
+    for h, pk in zip(HALVINGS, PEAKS[1:]):
+        sells = exit_rule(ind, h)
+        if any(d > p.index[-1] for _, d, _ in sells):
+            continue
+        avg = sum(sh * at(p, d) for sh, d, _ in sells)
+        res.append((pd.Timestamp(pk).year, avg / at(p, pk)))
+    return res
+
+
+def tops_table(ind, fng, btc):
+    p = ind["price"]
+    f30 = fng["value"].astype(float).rolling(30).mean() if fng is not None else None
+    cols, rows = [], {}
+    names = ["Peak close", "Days from halving", "Days from low", "x prior peak", "x cycle low",
+             "MVRV", "MVRV Z", "Mayer", "Price / 20W", "Puell", "Quantile", "Score", "Top score, prior year",
+             "F&G 30-day", "Days to band break", "Drop by then"]
+    for n in names:
+        rows[n] = []
+    for i, pk in enumerate(PEAKS[1:], start=1):
+        t = pd.Timestamp(pk)
+        cols.append(str(t.year))
+        h = max(pd.Timestamp(x) for x in HALVINGS if pd.Timestamp(x) < t)
+        lo = max(pd.Timestamp(x) for x in BOTTOMS if pd.Timestamp(x) < t)
+        br = bmsb_break(ind, t)
+        g = lambda k, f="{:.2f}": (f.format(at(ind[k], t)) if k in ind and not np.isnan(at(ind[k], t)) else "n/a")  # noqa: E731
+        rows["Peak close"].append(usd(at(p, t)))
+        rows["Days from halving"].append(str((t - h).days))
+        rows["Days from low"].append(str((t - lo).days))
+        rows["x prior peak"].append(f"{at(p, t) / at(p, PEAKS[i - 1]):.2f}x")
+        rows["x cycle low"].append(f"{at(p, t) / at(p, lo):.1f}x")
+        rows["MVRV"].append(g("mvrv"))
+        rows["MVRV Z"].append(g("mvrv_z"))
+        rows["Mayer"].append(g("mayer"))
+        rows["Price / 20W"].append(g("ext20w"))
+        rows["Puell"].append(g("puell"))
+        rows["Quantile"].append(g("qpos"))
+        rows["Score"].append(g("score"))
+        yr = ind["score"][t - pd.Timedelta(days=365):t]
+        rows["Top score, prior year"].append(f"{yr.max():.2f}<br>{yr.idxmax():%b %y}" if len(yr) else "n/a")
+        fv = at(f30, t) if f30 is not None and t >= f30.dropna().index[0] else np.nan
+        rows["F&G 30-day"].append("n/a" if np.isnan(fv) else f"{fv:.0f}")
+        rows["Days to band break"].append(str((br - t).days) if br is not None else "n/a")
+        rows["Drop by then"].append(f"{at(p, br) / at(p, t) - 1:+.0%}" if br is not None else "n/a")
+    head = "".join(f"<th>{c}</th>" for c in cols)
+    body = "".join(f"<tr><td>{n}</td>" + "".join(f'<td class="num">{v}</td>' for v in rows[n]) + "</tr>" for n in names)
+    return f'<div class="tablewrap"><table class="tight"><thead><tr><th></th>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
 # ---------- chart helpers ----------
@@ -298,14 +428,15 @@ def two_rows(heights=(0.62, 0.38)):
     return make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=list(heights))
 
 
-def cycle_overlay_fig(paths, ytitle, log=True, ref=1.0, height=360, xmax=None):
+def cycle_overlay_fig(paths, ytitle, kind, suffix="", log=True, ref=1.0, height=360, xmax=None):
     fig = go.Figure()
     n = len(paths)
-    for i, (lab, d, r) in enumerate(paths):
+    for i, (lab, d, r, a) in enumerate(paths):
         cur = i == n - 1
-        fig.add_trace(go.Scatter(x=d, y=r, name=lab + (" (now)" if cur else ""), mode="lines",
-                                 line=dict(color=SERIES[i % len(SERIES)], width=3 if cur else 1.6),
-                                 hovertemplate=f"{lab}: " + "%{y:.3f}<extra></extra>"))
+        name = f"{lab} {suffix}".strip() + (" (now)" if cur else "")
+        fig.add_trace(go.Scatter(x=d, y=r, name=name, mode="lines",
+                                 line=dict(color=CYCLE_COLOURS.get(cycle_key(a, kind), NEUTRAL), width=3.2 if cur else 1.5),
+                                 hovertemplate=f"{name}: " + "%{y:.3f}<extra></extra>"))
     style(fig, height=height, log=log, ytitle=ytitle, dates=False)
     fig.update_xaxes(title_text="Days", title_font=dict(color=TEXT2, size=11))
     if xmax:
@@ -408,6 +539,24 @@ def build():
     lad = ladder(ind, btc)
     lad_rows = "".join(f'<tr><td class="num">{lvl:.2f}</td><td class="num">{usd(px)}</td>'
                        f'<td class="num">{px / p.iloc[-1] - 1:+.0%}</td></tr>' for lvl, px in lad)
+    nh = pd.Timestamp(NEXT_HALVING_EST)
+    bt = exit_backtest(ind)
+    wkl = ind["weekly"].dropna().iloc[-1]
+    band_txt = "above" if wkl["close"] > max(wkl["sma20w"], wkl["ema21w"]) else (
+        "below" if wkl["close"] < min(wkl["sma20w"], wkl["ema21w"]) else "inside")
+    opens = nh + pd.Timedelta(days=365)
+    plan_rows = (
+        f'<tr><td class="num">25%</td><td>Price 2.5x its 20-week average, or else on the date</td><td class="num">~{(nh + pd.Timedelta(days=480)):%b %Y}</td></tr>'
+        f'<tr><td class="num">25%</td><td>Price 3.1x its 20-week average, or else on the date</td><td class="num">~{(nh + pd.Timedelta(days=540)):%b %Y}</td></tr>'
+        f'<tr><td class="num">50%</td><td>First weekly close below the support band after ~{(nh + pd.Timedelta(days=450)):%b %Y}, or else on the date</td><td class="num">~{(nh + pd.Timedelta(days=600)):%b %Y}</td></tr>')
+    exit_html = f"""<h3>Exit plan v1 (next cycle top)</h3>
+<p class="how">Applies to the share of holdings set aside for selling. Dates assume the next halving around
+{nh:%b %Y}; past tops came 525-546 days after a halving and 1,050-1,068 days after a cycle low. A price target can
+bring a step forward, never hold it back.</p>
+<div class="tablewrap"><table><thead><tr><th>Share</th><th>Trigger</th><th>Latest date</th></tr></thead><tbody>{plan_rows}</tbody></table></div>
+<p class="now">Status: the selling window opens ~{opens:%b %Y} ({(opens - last).days} days). Price is {ind['ext20w'].iloc[-1]:.2f}x
+its 20-week average; the last weekly close is {band_txt} the support band. Back-tested on past tops, this rule sold at
+{", ".join(f"{y} {r:.0%}" for y, r in bt)} of the peak close.</p>"""
     zone_note = (f"Green zone (score up to {LOW_ZONE}): where the last three lows formed. Red zone (from {TOP_ZONE}): "
                  "where the last three tops formed.")
     overview = f"""
@@ -427,6 +576,7 @@ cover the 2022 low and 2025 top.</p>
 with price). Levels drift as time passes. For planning limit orders, not a forecast.</p>
 <div class="tablewrap"><table class="narrow"><thead><tr><th>Score</th><th>BTC price</th><th>vs now</th></tr></thead>
 <tbody>{lad_rows}</tbody></table></div>
+{exit_html}
 </section>"""
     body.append(overview)
 
@@ -463,6 +613,40 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
             "away, extended 18 months ahead. Each cycle's top has reached a lower band than the last.",
             fig, f"Now {usd(p.iloc[-1])} ({ind['vs_fair'].iloc[-1]:+.0%} vs fair value {usd(reg['fair'][last])}); "
                  f"-1 SD {usd(reg['lo1'][last])}, -2 SD {usd(reg['lo2'][last])}.")
+
+    qb = ind["qbands"]
+    fig = go.Figure()
+    qcol = {0.01: GREEN, 0.05: GREEN, 0.25: NEUTRAL, 0.5: NEUTRAL, 0.75: NEUTRAL, 0.95: RED, 0.99: RED}
+    qdash = {0.01: "dot", 0.05: "dash", 0.25: "dot", 0.5: None, 0.75: "dot", 0.95: "dash", 0.99: "dot"}
+    for q in QS_SHOW:
+        fig.add_trace(line(thin(qb[q]).index, thin(qb[q]), f"{int(q * 100)}% band", qcol[q], 1.2, qdash[q]))
+    fig.add_trace(line(thin(p).index, thin(p), "Price", BLUE, 2))
+    style(fig, height=420, log=True, ytitle="USD")
+    fig.update_layout(showlegend=False, margin=dict(r=38))
+    for q in (0.01, 0.5, 0.99):  # label key bands at their right end instead of a long legend
+        fig.add_annotation(x=qb.index[-1], y=np.log10(qb[q].iloc[-1]), text=f"{int(q * 100)}%", showarrow=False,
+                           xanchor="left", font=dict(size=10, color=TEXT2))
+    qnow = ind["qpos"].iloc[-1]
+    section("quantiles", "Power-law quantile bands",
+            "Quantile regression of log price on log time: each band is the line that a given share of weekly closes "
+            "sits below (1% to 99%). Upper bands rise more slowly than lower ones, which is diminishing returns. "
+            "Bands shown: 1, 5, 25, 50, 75, 95 and 99%. Tops reached the 99%, 99%, 95% and 75% bands.", fig,
+            f"Now at quantile {qnow:.2f}" + (" (below the 1% band, lower than any past low by this measure)."
+                                             if qnow < 0.01 else ".") +
+            f" 1% band {usd(qb[0.01][last])}, 50% band {usd(qb[0.5][last])}.")
+
+    ex = ind["ext20w"].dropna()
+    ex = ex[ex.index >= "2012-01-01"]
+    fig = go.Figure()
+    fig.add_trace(line(thin(ex).index, thin(ex), "Price / 20-week average", ORANGE, hover="%{y:.2f}x"))
+    style(fig, log=True, ytitle="x 20W average")
+    hline(fig, 1, "1x")
+    hline(fig, BUBBLE_1, f"{BUBBLE_1}x exit step")
+    hline(fig, BUBBLE_2, f"{BUBBLE_2}x exit step")
+    section("bubble", "Short-term bubble risk",
+            "Price divided by its 20-week (140-day) average. Blow-off tops stretched far above it (4.7x in 2013, 3.0x "
+            "in 2017); the 2021 and 2025 tops only reached 1.45x and 1.11x.", fig,
+            f"Now {ex.iloc[-1]:.2f}x.")
 
     wk = ind["weekly"].dropna()
     wk = wk[wk.index >= wk.index[-1] - pd.Timedelta(days=4 * 365)]
@@ -585,23 +769,36 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
                 "which has lined up with cycle lows.", fig, f"Now {pu.iloc[-1]:.2f}.")
 
     # ===== Cycle timing =====
-    group("timing", "Cycle timing", "How this cycle compares with past ones, day by day.")
-    pk_paths = overlays(p, PEAKS, PEAKS[1:] + [None])
+    group("timing", "Cycle timing", "How this cycle compares with past ones. Colours mark the cycle top each line "
+          "belongs to: blue 2013, orange 2017, aqua 2021, pink 2025, yellow next.")
+    body.append('<section id="tops"><h3>What past cycle tops looked like</h3><p class="how">Readings on the day of '
+                "each peak close. Every on-chain extreme was lower than the cycle before; timing was the most "
+                "consistent feature.</p>" + tops_table(ind, fng, btc) + "</section>")
+    pk_paths = overlays(p, PEAKS, PEAKS[1:] + [None], "%Y")
     section("peakroi", "ROI from each cycle peak",
             "Price divided by the price at each cycle peak, by days since that peak. The thick line is now.",
-            cycle_overlay_fig(pk_paths, "x peak price", xmax=1500),
+            cycle_overlay_fig(pk_paths, "x peak price", "peak", "peak", xmax=1500),
             f"Now {pk_paths[-1][2][-1]:.3f} on day {pk_paths[-1][1][-1]}. Past lows: "
-            + ", ".join(f"{lab} {r.min():.3f}" for lab, _, r in pk_paths[:-1]) + ".")
-    bt_paths = overlays(p, BOTTOMS, BOTTOMS[1:] + [None])
-    section("bottomroi", "ROI from each cycle low", "Price divided by the price at each cycle low, by days since it.",
-            cycle_overlay_fig(bt_paths, "x low price"),
+            + ", ".join(f"{lab} {r.min():.3f}" for lab, _, r, _ in pk_paths[:-1]) + ".")
+    lows = list(BOTTOMS)
+    prov = (last - low_d).days >= 14 and low_d > pd.Timestamp(PEAKS[-1])
+    if prov:
+        lows.append(str(low_d.date()))
+    bt_paths = overlays(p, lows, lows[1:] + [None])
+    if prov:
+        lab, d_, r_, a_ = bt_paths[-1]
+        bt_paths[-1] = (lab + " (provisional)", d_, r_, a_)
+    section("bottomroi", "ROI from each cycle low", "Price divided by the price at each cycle low, by days since it. "
+            "A new cycle low is added automatically, marked provisional, once the lowest close since the last top "
+            "is two weeks old.",
+            cycle_overlay_fig(bt_paths, "x low price", "low", "low"),
             f"Now {bt_paths[-1][2][-1]:.3f} on day {bt_paths[-1][1][-1]}; this cycle peaked at {bt_paths[-1][2].max():.2f}x.")
     hv_paths = overlays(p, HALVINGS, HALVINGS[1:] + [None])
     section("halvingroi", "ROI from each halving",
             "Price divided by the price on each halving day. Each cycle has returned less from its halving.",
-            cycle_overlay_fig(hv_paths, "x halving price"),
+            cycle_overlay_fig(hv_paths, "x halving price", "halving", "halving"),
             f"Now {hv_paths[-1][2][-1]:.3f} on day {hv_paths[-1][1][-1]}. Peaks: "
-            + ", ".join(f"{lab} {r.max():.1f}x" for lab, _, r in hv_paths) + ".")
+            + ", ".join(f"{lab} {r.max():.1f}x" for lab, _, r, _ in hv_paths) + ".")
 
     fig = go.Figure()
     curves = {}
@@ -614,16 +811,19 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
         mu, sdv = past.mean(axis=1), past.std(axis=1)
         fig.add_trace(go.Scatter(x=list(mu.index) + list(mu.index[::-1]), y=list(mu + sdv) + list((mu - sdv)[::-1]),
                                  fill="toself", fillcolor="rgba(138,138,138,0.18)", line=dict(width=0),
-                                 name="Mean ± 1 SD", hoverinfo="skip"))
-        fig.add_trace(go.Scatter(x=mu.index, y=mu, name="Mean of past midterms", mode="lines",
+                                 name="±1 SD", hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=mu.index, y=mu, name="Past mean", mode="lines",
                                  line=dict(color=NEUTRAL, width=1.5, dash="dash"),
                                  hovertemplate="Mean: %{y:.2f}<extra></extra>"))
     for i, (y, c) in enumerate(curves.items()):
         fig.add_trace(go.Scatter(x=c.index, y=c.values, name=str(y), mode="lines",
-                                 line=dict(color=SERIES[i], width=3 if y == MIDTERM_YEARS[-1] else 1.5),
+                                 line=dict(color=CYCLE_COLOURS.get(cycle_key(f"{y}-06-30", "midterm"), NEUTRAL),
+                                           width=3.2 if y == MIDTERM_YEARS[-1] else 1.5),
                                  hovertemplate=f"{y}: " + "%{y:.2f}<extra></extra>"))
-    style(fig, log=True, ytitle="x 1 Jan price", dates=False)
-    fig.update_xaxes(title_text="Day of year", title_font=dict(color=TEXT2, size=11))
+    style(fig, ytitle="x 1 Jan price", dates=False)
+    fig.update_yaxes(dtick=0.2)
+    fig.update_xaxes(title_text="Day of year", title_font=dict(color=TEXT2, size=11), tickvals=[1, 91, 182, 274, 365],
+                     ticktext=["Jan", "Apr", "Jul", "Oct", "Dec"])
     hline(fig, 1)
     yc = curves.get(MIDTERM_YEARS[-1])
     section("midterm", "Midterm years: year-to-date ROI",
@@ -634,9 +834,9 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
     hk_paths = overlays(p, SEPT_MIDTERM_HIKES, [None] * len(SEPT_MIDTERM_HIKES), max_days=365)
     section("hike", "After the September midterm rate hike",
             "Price divided by the price on the day of each September Fed hike in a midterm year.",
-            cycle_overlay_fig(hk_paths, "x hike-day price"),
+            cycle_overlay_fig(hk_paths, "x hike-day price", "hike", "hike"),
             f"Now {hk_paths[-1][2][-1]:.3f} on day {hk_paths[-1][1][-1]}. Past lows: "
-            + ", ".join(f"{lab} {r.min():.2f}" for lab, _, r in hk_paths[:-1]) + ".")
+            + ", ".join(f"{lab} {r.min():.2f}" for lab, _, r, _ in hk_paths[:-1]) + ".")
     r1 = ind["roi1y"].dropna()[last - pd.Timedelta(days=12 * 365):]
     fig = go.Figure()
     fig.add_trace(line(r1.index, r1, "1-year ROI", AQUA, hover="%{y:.2f}x"))
@@ -731,6 +931,19 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
         if not k.startswith("fred_") and isinstance(v, dict) and v.get("ok") is False:
             notes.append(f"Source failed on last update: {k}.")
 
+    src = []
+    cm = status.get("coinmetrics_api", {})
+    src.append(("Coin Metrics (price, on-chain)", cm.get("last_date") or "n/a"))
+    src.append(("Kraken (price gap fill)", f"{status.get('kraken', {}).get('days_filled', 0)} day(s) filled"))
+    bgs = status.get("bgeometrics", {})
+    src.append(("BGeometrics", str(bg.index.max().date()) if bg is not None and not bg.empty else "n/a"))
+    src.append(("alternative.me Fear & Greed", status.get("fear_greed", {}).get("last_date", "n/a")))
+    fred = [v.get("last_date") for k, v in status.items() if k.startswith("fred_") and isinstance(v, dict) and v.get("ok")]
+    src.append(("FRED macro", f"{min(fred)} to {max(fred)}" if fred else "n/a"))
+    body.append('<h2 class="group" id="status">Data status</h2><div class="tablewrap"><table class="narrow"><thead>'
+                "<tr><th>Source</th><th>Latest data</th></tr></thead><tbody>"
+                + "".join(f"<tr><td>{a}</td><td class=\"num\">{b_}</td></tr>" for a, b_ in src) + "</tbody></table></div>")
+
     now = datetime.now(timezone.utc).astimezone(TZ)
     SITE.mkdir(exist_ok=True)
     (SITE / "index.html").write_text(render(body, notes, now, last), encoding="utf-8")
@@ -789,6 +1002,9 @@ th {{ text-align:left; color:{TEXT2}; font-weight:500; border-bottom:1px solid #
 td {{ border-bottom:1px solid #262626; padding:6px 8px 6px 0; vertical-align:top; }}
 td.num {{ font-variant-numeric:tabular-nums; white-space:nowrap; }}
 td.now {{ font-weight:600; }}
+table.tight {{ font-size:12px; }}
+table.tight td, table.tight th {{ padding:5px 6px 5px 0; }}
+table.tight td:first-child {{ color:{TEXT2}; min-width:78px; }}
 .chip {{ display:inline-block; border-radius:10px; padding:1px 8px; font-size:11.5px; white-space:nowrap; margin-top:3px; }}
 .chip.low {{ background:rgba(10,172,35,0.18); color:#7fe08f; }}
 .chip.top {{ background:rgba(235,98,99,0.18); color:#ff9b9b; }}
