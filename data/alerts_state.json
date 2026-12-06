@@ -5,5 +5,16 @@
   "buy-2024-2",
   "buy-2024-3"
  ],
- "zone": "low"
+ "zone": "low",
+ "monitor": {
+  "bottom": "watch",
+  "depth": "ok",
+  "capitulation": "ok",
+  "sentiment": "ok",
+  "trend": "watch",
+  "path": "watch",
+  "top": "ok",
+  "recovery": "pending"
+ },
+ "mode": "intact"
 }
