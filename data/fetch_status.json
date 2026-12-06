@@ -88,7 +88,7 @@
   },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 3h ago",
+    "skipped": "fetched 4h ago",
     "rows": 2511,
     "first": "2020-01-21",
     "last_date": "2026-12-05"
@@ -99,5 +99,5 @@
     "last_date": "2026-12-05",
     "rows": 30
   },
-  "fetched_utc": "2026-12-06 19:25"
+  "fetched_utc": "2026-12-06 19:54"
 }
