@@ -62,7 +62,16 @@ BGEO_METRICS = {
     "bitcoin-dominance": "btc_dominance",
     "stablecoin-supply": "stablecoin_supply",
     "terminal-price": "terminal_price",
+    # added 06 Dec 2026: 4 years of history on the free plan (CryptoQuant's free plan only gives 30 days)
+    "etf-btc-total": "etf_btc_total",
+    "etf-flow-btc": "etf_flow_btc",
+    "funding-rate": "funding_rate",
+    "open-interest-futures": "oi_futures",
+    "sth-sopr": "sth_sopr",
 }
+BGEO_REFRESH_H = 40   # each metric about every two days ("a few days behind is fine")
+BGEO_PER_RUN = 9      # free plan: 10 calls an hour
+BGEO_PER_DAY = 14     # free plan: 15 calls a day
 BGEO_MIN_HOURS = 20
 COINGLASS = "https://open-api-v4.coinglass.com/api/futures/supported-coins"
 # CryptoQuant free (Basic) plan: market data only, daily, 30 days of history, 10 calls/min, 10,000 credits/month,
@@ -189,22 +198,28 @@ def clean(msg, *secrets):
 
 
 def fetch_bgeometrics():
+    """Free plan: 10 calls/hour, 15/day, last 4 years. Fetch the most overdue metrics first, within both limits."""
     key = os.environ.get("BGEOMETRICS_KEY", "").strip()
     out, meta_f = CACHE / "bgeometrics.csv", CACHE / "bgeometrics_meta.json"
     meta = json.loads(meta_f.read_text()) if meta_f.exists() else {}
     now = datetime.now(timezone.utc)
+    today = now.strftime("%Y-%m-%d")
     old = pd.read_csv(out, index_col="date", parse_dates=True) if out.exists() else pd.DataFrame()
-    todo = dict(BGEO_METRICS)
-    if out.exists() and meta.get("fetched_utc"):
-        age_h = (now - datetime.fromisoformat(meta["fetched_utc"])).total_seconds() / 3600
-        if age_h < BGEO_MIN_HOURS:
-            # Rate-limit guard: only fetch metrics added since the last full fetch.
-            todo = {ep: c for ep, c in BGEO_METRICS.items() if c not in old.columns}
-            if not todo:
-                status["bgeometrics"] = {"ok": True, "skipped": f"fetched {age_h:.0f}h ago (rate limit guard)"}
-                return
+    last = meta.get("last", {})
+    if not last and meta.get("fetched_utc"):  # older single-timestamp format
+        last = {c: meta["fetched_utc"] for c in BGEO_METRICS.values() if c in old.columns}
+    used = meta.get("calls_today", 0) if meta.get("day") == today else (
+        meta.get("calls", 0) if str(meta.get("fetched_utc", ""))[:10] == today else 0)
+    age = lambda c: ((now - datetime.fromisoformat(last[c])).total_seconds() / 3600  # noqa: E731
+                     if c in last and c in old.columns else 1e9)
+    due = sorted([(ep, c) for ep, c in BGEO_METRICS.items() if age(c) >= BGEO_REFRESH_H], key=lambda x: -age(x[1]))
+    budget = max(0, min(BGEO_PER_RUN, BGEO_PER_DAY - used))
+    if not due or not budget:
+        status["bgeometrics"] = {"ok": True, "skipped": "nothing due" if not due else "daily call limit reached",
+                                 "calls_today": used, "last_date": str(old.index.max().date()) if not old.empty else None}
+        return
     cols, done, failed, calls = [], [], [], 0
-    for ep, col in todo.items():
+    for ep, col in due[:budget]:
         try:
             calls += 1
             r = requests.get(BGEO.format(ep), params={"token": key} if key else None,
@@ -213,12 +228,14 @@ def fetch_bgeometrics():
                 failed.append(f"{ep} (429 limit reached; stopped)")
                 break
             r.raise_for_status()
-            rows = r.json()
-            df = pd.DataFrame(rows)
-            val = next(c for c in df.columns if c not in ("d", "unixTs", "date", "time"))
-            ser = pd.Series(pd.to_numeric(df[val], errors="coerce").values,
-                            index=pd.to_datetime(df["d"]), name=col)
-            cols.append(ser[~ser.index.duplicated(keep="last")])
+            df = pd.DataFrame(r.json())
+            vals = [c for c in df.columns if c not in ("d", "unixTs", "date", "time")]
+            idx = pd.to_datetime(df["d"])
+            for i, v in enumerate(vals):  # first field keeps the plain name; any extras get a suffix
+                ser = pd.Series(pd.to_numeric(df[v], errors="coerce").values, index=idx, name=col if i == 0 else f"{col}__{v}")
+                if ser.notna().any():
+                    cols.append(ser[~ser.index.duplicated(keep="last")])
+            last[col] = now.isoformat()
             done.append(ep)
         except Exception as e:  # noqa: BLE001
             failed.append(f"{ep}: {clean(e, key)}")
@@ -228,10 +245,10 @@ def fetch_bgeometrics():
         merged = new.combine_first(old) if not old.empty else new
         merged.index.name = "date"
         merged.to_csv(out)
-        if len(todo) == len(BGEO_METRICS):  # only a full fetch resets the 20-hour clock
-            meta_f.write_text(json.dumps({"fetched_utc": now.isoformat(), "calls": calls}))
-    status["bgeometrics"] = {"ok": bool(done), "metrics_ok": done, "metrics_failed": failed,
-                             "calls_made": calls,
+    meta_f.write_text(json.dumps({"last": last, "day": today, "calls_today": used + calls}))
+    status["bgeometrics"] = {"ok": bool(done) or not failed, "metrics_ok": done, "metrics_failed": failed,
+                             "calls_made": calls, "calls_today": used + calls,
+                             "fields": sorted(c.name for c in cols),
                              "last_date": str(pd.concat(cols, axis=1).index.max().date()) if cols else None}
 
 
@@ -261,6 +278,9 @@ def fetch_cryptoquant():
                 report[ep] = f"HTTP {r.status_code} ({clean(r.text[:120], key)}); stopped"
                 break
             r.raise_for_status()
+            hdr = {k: v for k, v in r.headers.items() if any(w in k.lower() for w in ("limit", "credit", "remaining"))}
+            if hdr:
+                status.setdefault("cryptoquant_headers", hdr)
             rows = (r.json().get("result") or {}).get("data") or []
             df = pd.DataFrame(rows)
             dcol = next((c for c in ("date", "datetime", "time") if c in df.columns), None)

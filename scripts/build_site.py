@@ -50,7 +50,8 @@ REF_TOPS = PEAKS[-3:]
 LOW_ZONE, TOP_ZONE = 0.15, 0.50  # score bands: past lows read 0.05-0.10, past tops 0.6-0.95
 QS_FINE = [round(q, 2) for q in np.arange(0.01, 1.0, 0.01)]
 QS_SHOW = [0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99]
-BUBBLE_1 = 2.5   # blow-off sell step: price / 20-week average
+BUBBLE_1, BUBBLE_2 = 2.5, 3.1  # blow-off sell steps (50% each): price / 20-week average
+CQ_PUBLIC = False  # CryptoQuant free plan is personal-use: data is collected but not published (06 Dec 2026)
 BLOWOFF = 2.0    # blow-off watch level on the bubble chart
 
 
@@ -165,6 +166,7 @@ def compute(btc):
         iss = btc["IssTotUSD"].dropna()
         ind["iss"] = iss
         ind["puell"] = (iss / iss.rolling(365).mean()).dropna()
+        ind["mined"] = (iss / btc["PriceUSD"]).dropna()  # BTC issued per day
     if "volume_reported_spot_usd_1d" in btc and btc["volume_reported_spot_usd_1d"].notna().sum() > 400:
         v = btc["volume_reported_spot_usd_1d"].dropna().resample("W-SUN").sum()
         ind["volume_w"] = pd.DataFrame({"vol": v, "avg52": v.rolling(52).mean()})
@@ -267,6 +269,10 @@ def signals(ind, bg, fng):
             defs.append(("Supply in profit", bg["supply_profit_pct"], "{:.0f}%", True))
         if "stable_dom" in bg:
             defs.append(("Stablecoin dominance", bg["stable_dom"], "{:.1f}%", False))
+        if "sth_sopr" in bg:
+            defs.append(("Short-term holder SOPR (30-day)", bg["sth_sopr"].rolling(30, min_periods=20).mean(), "{:.3f}", True))
+        if "funding_rate" in bg:
+            defs.append(("Funding rate (30-day)", bg["funding_rate"].rolling(30, min_periods=20).mean(), "{:.4f}", True))
     if fng is not None:
         defs.append(("Fear & Greed (30-day avg)", fng["value"].astype(float).rolling(30).mean(), "{:.0f}", True))
     rows = []
@@ -330,9 +336,9 @@ def _when(cond, start, end, latest, last):
 
 
 def exit_steps(ind, halving):
-    """Sell plan v2 (07 Dec 2026): sell everything on day SELL_DAY after the halving. Earlier only if
-    (1) a blow-off takes price to 2.5x its 20-week average: sell 25% that day, or
-    (2) the weekly trend breaks (close below the 20W SMA and 21W EMA) after day 450: sell everything then."""
+    """Sell plan v3 (06 Dec 2026): 50% when price reaches 2.5x its 20-week average, 50% at 3.1x (blow-off steps,
+    from day 365). Whatever has not sold by day SELL_DAY sells that day. A weekly close below the 20W SMA and
+    21W EMA after day 450 sells everything left (early-top safety net)."""
     p, ext, last = ind["price"], ind["ext20w"], ind["last"]
     h = pd.Timestamp(halving)
     day = lambda k: h + pd.Timedelta(days=k)  # noqa: E731
@@ -340,17 +346,14 @@ def exit_steps(ind, halving):
     wk = ind["weekly"].dropna()
     brk = ((wk["close"] < wk["sma20w"]) & (wk["close"] < wk["ema21w"])).reindex(p.index, fill_value=False)
     brk = brk & (brk.index >= day(BREAK_FROM))
-    blow = (ext >= BUBBLE_1).reindex(p.index, fill_value=False)
     sd = day(SELL_DAY)
-    f1, w1, y1 = _when(blow | brk, day(SELL_W0), sd, sd, last)
-    f2, w2, y2 = _when(brk, day(BREAK_FROM), sd, sd, last)
-    out = [dict(id=f"sell2-{h.year}-1", side="sell", step=1, share=25, opens=day(SELL_W0), latest=sd,
-                trigger=f"Blow-off: price reaches {BUBBLE_1}x its 20-week average (a trend break also sells it)",
-                level=BUBBLE_1 * avg20,
-                fired=f1, when=w1, why=y1),
-           dict(id=f"sell2-{h.year}-2", side="sell", step=2, share=75, opens=day(BREAK_FROM), latest=sd,
-                trigger="Trend break: weekly close below the 20W SMA and 21W EMA",
-                level=float(wk[["sma20w", "ema21w"]].iloc[-1].min()), fired=f2, when=w2, why=y2)]
+    out = []
+    for i, thr in enumerate((BUBBLE_1, BUBBLE_2), start=1):
+        blow = (ext >= thr).reindex(p.index, fill_value=False)
+        fired, when, why = _when(blow | brk, day(SELL_W0), sd, sd, last)
+        out.append(dict(id=f"sell3-{h.year}-{i}", side="sell", step=i, share=50, opens=day(SELL_W0), latest=sd,
+                        trigger=f"Price reaches {thr}x its 20-week average (or the weekly trend breaks after day {BREAK_FROM})",
+                        level=thr * avg20, fired=fired, when=when, why=why))
     for st in out:
         st["price"] = at(p, st["when"]) if st["fired"] else None
     return out
@@ -457,7 +460,8 @@ def plan_fig(ind, cur_buy, nxt_sell, nxt_buy):
     for (x0, x1), col in ((cw["top"], "rgba(235,98,99,0.38)"), (cw["low"], "rgba(10,172,35,0.34)")):
         fig.add_vrect(x0=x0, x1=x1, fillcolor=col, line_width=0, layer="below")
     a = avg20[start:]
-    fig.add_trace(line(a.index, a * BUBBLE_1, f"Blow-off sell level ({BUBBLE_1}x 20W avg)", RED, 1.1, "dash"))
+    fig.add_trace(line(a.index, a * BUBBLE_2, f"Sell 50% at {BUBBLE_2}x 20W avg", RED, 1.1, "dot"))
+    fig.add_trace(line(a.index, a * BUBBLE_1, f"Sell 50% at {BUBBLE_1}x 20W avg", RED, 1.1, "dash"))
     fig.add_trace(line(a.index, a, "20-week average", NEUTRAL, 1.2))
     pp = p[start:]
     fig.add_trace(line(pp.index, pp, "Price", BLUE, 2))
@@ -655,7 +659,8 @@ def usd(x):
 
 
 # ---------- cycle-break monitor ----------
-STATUS_CHIP = {"ok": '<span class="chip low">✓ Intact</span>', "watch": '<span class="chip warn">! Watch</span>',
+STATUS_CHIP = {"info": '<span class="chip mid">i Context</span>',
+               "ok": '<span class="chip low">✓ Intact</span>', "watch": '<span class="chip warn">! Watch</span>',
                "break": '<span class="chip top">✕ Break</span>', "pending": '<span class="chip mid">… Pending</span>'}
 
 
@@ -671,7 +676,7 @@ def path_corr(ind, n):
     return float(np.corrcoef(cur[:k], np.mean([x[:k] for x in prev], axis=0))[0, 1])
 
 
-def cycle_monitor(ind, fng):
+def cycle_monitor(ind, fng, bg=None):
     """Tests of whether the four-year cycle is still behaving as before. Each returns ok / watch / break / pending."""
     p, last = ind["price"], ind["last"]
     pk = pd.Timestamp(PEAKS[-1])
@@ -748,10 +753,67 @@ def cycle_monitor(ind, fng):
             "Past: " + ", ".join(f"{v:.1f}x" for v in past_rec) + ". Break: below the low",
             "ok" if x >= 1.5 else "watch" if x >= 1 else "break")
 
+    if bg is not None and "etf_btc_total" in bg and bg["etf_btc_total"].notna().sum() > 40 and "mined" in ind:
+        etf = bg["etf_btc_total"].dropna()
+        f30, m30 = float(etf.diff(30).iloc[-1]), float(ind["mined"].rolling(30).sum().iloc[-1])
+        add("supply", "Supply shock (not scored)", f"30-day ETF flow {f30 / 1e3:+,.1f}k BTC vs {m30 / 1e3:,.1f}k mined "
+            f"({abs(f30) / m30:.1f}x)", "If ETF and treasury flows keep dwarfing new supply, the halving matters less. "
+            "Shown for context; it was already true through the on-time 2025 top", "info")
+
     nbrk = sum(r_["status"] == "break" for r_ in rows)
     nw = sum(r_["status"] == "watch" for r_ in rows)
     mode = "break" if nbrk >= 3 else "caution" if nbrk else "intact"
     return rows, dict(mode=mode, breaks=nbrk, watch=nw, tests=len(rows))
+
+
+def monitor_history(ind, fng, start="2015-06-01"):
+    """Replay the scored tests weekly with only the data known each week (running all-time high as the top).
+    Thresholds match cycle_monitor. Returns a DataFrame of red and amber counts."""
+    p, last = ind["price"], ind["last"]
+    mv = ind.get("mvrv")
+    f30 = fng["value"].astype(float).rolling(30).mean() if fng is not None and not fng.empty else None
+    q = ind["qpos"].dropna()
+    hv = [pd.Timestamp(h) for h in HALVINGS]
+    logp = np.log(p)
+    lag = [(pd.Timestamp(lo) - pd.Timestamp(pk)).days for pk, lo in zip(PEAKS[1:], BOTTOMS[1:])]
+    lag0, lag1 = min(lag), max(lag)
+    out = []
+    for t in pd.date_range(start, last, freq="W-SUN"):
+        pt = p[:t]
+        pk, peak = pt.idxmax(), float(pt.max())
+        since = (t - pk).days
+        aft = pt[pk:]
+        lo_d, lo_v = aft.idxmin(), float(aft.min())
+        L = (lo_d - pk).days
+        st = {"bottom": "ok" if L <= lag1 else "watch" if L <= 540 else "break"}
+        dd = lo_v / peak - 1
+        st["depth"] = ("pending" if since < lag0 and dd > -0.5 else "ok" if -0.85 <= dd <= -0.5
+                       else "break" if (dd > -0.4 or dd < -0.9) else "watch")
+        if mv is not None:
+            m = float(mv[pk:t].min())
+            st["capitulation"] = "ok" if m < 1 else "pending" if since < lag0 else "watch" if m < 1.2 else "break"
+        if f30 is not None and pk >= f30.dropna().index[0]:
+            fm = float(f30[pk:t].min())
+            st["sentiment"] = "ok" if fm <= 25 else "pending" if since < lag0 else "watch" if fm <= 40 else "break"
+        nb = int((q[t - pd.Timedelta(days=365):t] < 0.01).sum())
+        st["trend"] = "ok" if nb == 0 else "watch" if nb <= 180 else "break"
+        h = max(x for x in hv if x <= t)
+        n = (t - h).days
+        prev = [x for x in hv if x < h][-2:]
+        if n >= 180 and prev:
+            cur = (logp[h:t] - logp[h]).values
+            paths = [(logp[x:x + pd.Timedelta(days=n)] - logp[x]).values for x in prev]
+            k = min(len(cur), *[len(x) for x in paths])
+            r = float(np.corrcoef(cur[:k], np.mean([x[:k] for x in paths], axis=0))[0, 1])
+            st["path"] = "ok" if r >= 0.6 else "watch" if r >= 0.4 else "break"
+        ref = lo_d + pd.Timedelta(days=365)
+        if t >= ref and since >= lag0:
+            x = at(p, ref) / lo_v
+            st["recovery"] = "ok" if x >= 1.5 else "watch" if x >= 1 else "break"
+        v = list(st.values())
+        out.append(dict(date=t, breaks=v.count("break"), watch=v.count("watch"),
+                        red=",".join(k for k, s_ in st.items() if s_ == "break")))
+    return pd.DataFrame(out).set_index("date")
 
 
 MODE_TEXT = {"intact": "Cycle intact: follow the plan. Dates and triggers both act.",
@@ -833,7 +895,7 @@ def build():
              ("Days since halving", f"{ind['days_since_halving']}", "past lows: day " + ", ".join(map(str, cycle_windows(ind)["low_d"]))),
              ("Low since peak", usd(low_v), f"close {low_d:%d %b %Y}"),
              ("Next halving (est.)", f"{ind['days_to_halving']} days", f"~{ind['next_halving']:%d %b %Y}")]
-    mon_rows0, mon0 = cycle_monitor(ind, fng)
+    mon_rows0, mon0 = cycle_monitor(ind, fng, bg)
     tiles.append(("Cycle-break monitor", f"{mon0['breaks']} broken", f"{mon0['watch']} on watch, mode {mon0['mode']}"))
     if fng is not None and not fng.empty:
         tiles.append(("Fear & Greed", f"{int(fng['value'].iloc[-1])}", f"{fng['value_classification'].iloc[-1]}"))
@@ -871,7 +933,7 @@ def build():
     sl = nxt_sell
     timing = f"""<div class="tablewrap"><table class="plan timing"><thead><tr><th>Next cycle</th><th>Past cycles point to</th><th>The plan acts</th></tr></thead><tbody>
 <tr><td><b>Top</b></td><td>{t0:%d %b} to {t1:%d %b %Y}<br><span class="dim">{fmt(cw["top_d"])} days after the last three halvings</span></td>
-<td>Sells everything on {sl[-1]["latest"]:%d %b %Y} (day {SELL_DAY}); earlier only on a blow-off or a trend break</td></tr>
+<td>50% at {BUBBLE_1}x and 50% at {BUBBLE_2}x the 20-week average; anything unsold goes on {sl[-1]["latest"]:%d %b %Y} (day {SELL_DAY})</td></tr>
 <tr><td><b>Low</b></td><td>{l0:%d %b} to {l1:%d %b %Y}<br><span class="dim">{fmt(cw["lag"])} days after the last three tops</span></td>
 <td>Buys on triggers from {nxt_buy[0]["opens"]:%b %Y}; anything unbought on {nxt_buy[-1]["latest"]:%d %b %Y}</td></tr>
 </tbody></table></div>
@@ -879,8 +941,8 @@ def build():
 the plan's main action; the buy-back last date is only a backstop.</p>"""
     e = cw["ext_max"]
     ext_txt = (f"Blow-offs reached {e[0]:.1f}x and {e[1]:.1f}x the 20-week average in the 2013 and 2017 sell windows; "
-               f"2021 and 2025 only reached {e[2]:.1f}x and {e[3]:.1f}x, so step 1 is insurance, not a forecast.")
-    mon_rows, mon = cycle_monitor(ind, fng)
+               f"2021 and 2025 only reached {e[2]:.1f}x and {e[3]:.1f}x, so the date is the likely seller next time.")
+    mon_rows, mon = cycle_monitor(ind, fng, bg)
     mode_banner = (f'<p class="verdict{"" if mon["mode"] == "intact" else " alarm"}">Cycle-break monitor: '
                    f'{MODE_TEXT[mon["mode"]]} ({mon["breaks"]} broken, {mon["watch"]} on watch of {mon["tests"]} tests; '
                    '<a href="#monitor">details</a>)</p>')
@@ -892,11 +954,11 @@ step. No waiting for a better price. You get an email for each step.</p>
 {timing}
 <h3>Now: re-entry after the 2025 top ({done_buy}% of the buy plan triggered)</h3>
 {plan_table(cur_buy)}
-<h3>Next: sell all BTC on day {SELL_DAY} after the halving</h3>
-<p class="how">Day {SELL_DAY} (~{nxt_sell[-1]["latest"]:%d %b %Y}) is the average of the last three tops
-({fmt(cw["top_d"])} days after their halvings). Two safety nets sell earlier: a blow-off to {BUBBLE_1}x the
-20-week average sells 25% at once, and a weekly trend break after day {BREAK_FROM} sells everything, in case the top
-comes early (2013 topped on day 371). {ext_txt}
+<h3>Next: sell all BTC at the top (blow-off levels, else day {SELL_DAY})</h3>
+<p class="how">Half sells if price reaches {BUBBLE_1}x its 20-week average and half at {BUBBLE_2}x, from
+{nxt_open:%b %Y}. Whatever is left sells on day {SELL_DAY} (~{nxt_sell[-1]["latest"]:%d %b %Y}), the average of the last
+three tops ({fmt(cw["top_d"])} days after their halvings). A weekly trend break after day {BREAK_FROM} sells everything
+left, in case the top comes early (2013 topped on day 371). {ext_txt}
 A price target may bring a step forward, never hold it back.</p>
 {plan_table(nxt_sell)}
 <h3>Then: buy back at the following bear market low (25% x 4 of the cash)</h3>
@@ -935,8 +997,8 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
           "Each step fires on its trigger or on its latest date, whichever comes first.")
     body.append(plan_html)
     section("planchart", "Plan timeline",
-            "Blue: price. Grey: 20-week average. Red dashed line: the blow-off sell level (2.5x the 20-week "
-            "average); it moves with the average. Light shading: the buy windows "
+            "Blue: price. Grey: 20-week average. Red lines: the two blow-off sell levels (2.5x and 3.1x the 20-week "
+            "average); they move with the average. Light shading: the buy windows "
             "(green) and the sell window (red). Darker bands: where the last three tops and lows landed, timed from "
             "the next halving. Triangles: steps already triggered.",
             plan_fig(ind, cur_buy, nxt_sell, nxt_buy), plan_status)
@@ -968,8 +1030,29 @@ stays above the 20W/21W band; sell on the first close below it.</td></tr>
 monthly amounts; never average down with borrowed money.</td></tr>
 <tr><td><b>Always</b></td><td>Spot only. No leverage, no loans against BTC, in any mode.</td></tr>
 </tbody></table></div>
-<p class="how">Not automated (check quarterly): whether ETF and treasury flows now dwarf new supply, and whether
-liquidity rather than the halving is leading price.</p></section>""")
+<p class="how">Not automated (check quarterly): whether liquidity rather than the halving is leading price.</p></section>""")
+    mh = monitor_history(ind, fng)
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05, row_heights=[0.55, 0.45])
+    pw = p.resample("W-SUN").last()[mh.index[0]:]
+    fig.add_trace(line(pw.index, pw, "BTC price", BLUE, 1.6), row=1, col=1)
+    fig.add_trace(go.Bar(x=mh.index, y=mh["breaks"], name="Broken (red)", marker=dict(color=RED, line=dict(width=0)),
+                         hovertemplate="Red tests: %{y}<extra></extra>"), row=2, col=1)
+    fig.add_trace(go.Bar(x=mh.index, y=mh["watch"], name="On watch (amber)", marker=dict(color="#d28e05", line=dict(width=0)),
+                         hovertemplate="Amber tests: %{y}<extra></extra>"), row=2, col=1)
+    style(fig, height=460)
+    fig.update_layout(barmode="stack", bargap=0)
+    fig.update_yaxes(type="log", row=1, col=1, **log_ticks(pw))
+    fig.update_yaxes(title_text="tests", row=2, col=1, dtick=1)
+    hline(fig, 3, "3 red = cycle-break mode", row=2)
+    for pk_ in PEAKS[2:]:
+        fig.add_vline(x=pd.Timestamp(pk_), line=dict(color=NEUTRAL, width=1, dash="dot"))
+    n3, n1 = int((mh["breaks"] >= 3).sum()), int((mh["breaks"] >= 1).sum())
+    section("monitor-history", "The monitor replayed on past cycles",
+            "Each week since mid-2015, the same tests using only data known that week (the all-time high so far stands "
+            "in for the top). Bottom: how many tests were red and amber. Few red weeks in normal cycles means the tests "
+            "don't cry wolf. Dotted lines: cycle tops.", fig,
+            f"{len(mh)} weeks replayed: {n3} with 3 or more red (cycle-break mode), {n1} with any red test. "
+            f"Now: {int(mh['breaks'].iloc[-1])} red, {int(mh['watch'].iloc[-1])} amber.")
 
     # ===== Valuation =====
     group("valuation", "Valuation", "Where price sits against its long-term trend and averages.")
@@ -1038,7 +1121,8 @@ liquidity rather than the halving is leading price.</p></section>""")
     style(fig, log=True, ytitle="x 20W average")
     hline(fig, 1, "1x")
     hline(fig, BLOWOFF, f"{BLOWOFF}x blow-off")
-    hline(fig, BUBBLE_1, f"{BUBBLE_1}x sell step 1")
+    hline(fig, BUBBLE_1, f"{BUBBLE_1}x sell 50%")
+    hline(fig, BUBBLE_2, f"{BUBBLE_2}x sell 50%")
     section("bubble", "Short-term bubble risk",
             "Price divided by its 20-week (140-day) average. Blow-off tops stretched far above it (4.7x in 2013, 3.1x "
             "in 2017); the 2021 and 2025 tops only reached 1.46x and 1.11x.", fig,
@@ -1053,12 +1137,13 @@ liquidity rather than the halving is leading price.</p></section>""")
     if f30 is not None:
         brow.append(("Fear & Greed, 30-day", f"{f30.iloc[-1]:.0f}",
                      ", ".join("n/a" if np.isnan(at(f30, t)) else f"{at(f30, t):.0f}" for t in tops)))
-    cqf = None
-    if cq is not None and not cq.empty:
-        fc = [c for c in cq.columns if c.startswith("cq_funding_")]
-        if fc:
-            cqf = cq[fc[0]].dropna()
-            brow.append(("Funding rate, 7-day avg (CryptoQuant)", f"{cqf.tail(7).mean():.4f}", "history builds from Dec 2026"))
+    if bg is not None and "funding_rate" in bg and bg["funding_rate"].notna().any():
+        fr7 = bg["funding_rate"].dropna().rolling(7).mean()
+        brow.append(("Funding rate, 7-day avg", f"{fr7.iloc[-1]:.4f}",
+                     ", ".join("n/a" if t < fr7.index[0] else f"{at(fr7, t):.4f}" for t in tops)))
+    elif CQ_PUBLIC and cq is not None and not cq.empty and "cq_funding_funding_rates" in cq:
+        fr7 = cq["cq_funding_funding_rates"].dropna().rolling(7).mean()
+        brow.append(("Funding rate, 7-day avg (CryptoQuant)", f"{fr7.iloc[-1]:.4f}", "history builds from Dec 2026"))
     today_ = pd.Timestamp(datetime.now(timezone.utc).date())
     in_win = any(pd.Timestamp(h) + pd.Timedelta(days=SELL_W0) <= today_ <= pd.Timestamp(h) + pd.Timedelta(days=SELL_DAY)
                  for h in HALVINGS + [nh])
@@ -1066,8 +1151,8 @@ liquidity rather than the halving is leading price.</p></section>""")
     wins = [x for _, _, x in trades if x > 0]
     losses = [x for _, _, x in trades if x <= 0]
     state_txt = ("Blow-off under way" if ex.iloc[-1] >= BLOWOFF else "Heating up" if ex.iloc[-1] >= 1.6 else "No blow-off")
-    act = (f"Inside the sell window: sell step 1 (25%) fires at {BUBBLE_1}x; the rest goes on day {SELL_DAY} or on a "
-           "trend break." if in_win else
+    act = (f"Inside the sell window: 50% sells at {BUBBLE_1}x and 50% at {BUBBLE_2}x; anything left goes on day "
+           f"{SELL_DAY} or on a trend break." if in_win else
            f"Outside the sell window: hold, don't trade it. Trimming past blow-offs outside the window and buying back at "
            f"the 20-week average gained BTC in {len(wins)} of {len(trades)} tests (+{min(wins):.0%} to +{max(wins):.0%}) "
            f"and lost in {len(losses)} ({max(losses):.0%} to {min(losses):.0%}), before Finnish tax on each sale.")
@@ -1348,7 +1433,56 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
                 "52-week average.", fig,
                 f"Last week ${vw['vol'].iloc[-1] / 1e9:,.0f}bn vs average ${vw['avg52'].iloc[-1] / 1e9:,.0f}bn.")
 
-    if cq is not None and not cq.empty:
+    # Leverage: BGeometrics funding rate and futures open interest (4 years of history on the free plan).
+    if bg is not None and {"funding_rate", "oi_futures"} & set(bg.columns):
+        fig = two_rows((0.5, 0.5))
+        if "funding_rate" in bg:
+            fr = bg["funding_rate"].dropna()
+            fig.add_trace(go.Scatter(x=fr.index, y=fr, mode="lines", name="Daily", line=dict(color=ORANGE, width=1),
+                                     opacity=0.45, hovertemplate="Funding: %{y:.4f}<extra></extra>"), row=1, col=1)
+            fig.add_trace(line(fr.index, fr.rolling(30).mean(), "Funding, 30-day avg", ORANGE, hover="%{y:.4f}"), row=1, col=1)
+        if "oi_futures" in bg:
+            oi = bg["oi_futures"].dropna()
+            sc_ = 1e9 if oi.median() > 1e7 else 1
+            fig.add_trace(line(oi.index, oi / sc_, "Futures open interest" + (" ($bn)" if sc_ > 1 else ""), BLUE,
+                               hover="%{y:,.1f}"), row=2, col=1)
+        style(fig, height=440)
+        hline(fig, 0, row=1)
+        pk_ = pd.Timestamp(PEAKS[-1])
+        txt = []
+        if "funding_rate" in bg:
+            txt.append(f"funding 30-day avg {fr.rolling(30).mean().iloc[-1]:.4f} (at the 2025 top "
+                       f"{at(fr.rolling(30).mean(), pk_):.4f})")
+        if "oi_futures" in bg:
+            txt.append(f"open interest {oi.iloc[-1] / sc_:,.1f}{'bn' if sc_ > 1 else ''} (at the 2025 top {at(oi, pk_) / sc_:,.1f}"
+                       f"{'bn' if sc_ > 1 else ''})")
+        section("leverage", "Leverage: funding rate and open interest",
+                "Funding rate: what long futures traders pay shorts; high and rising means crowded leverage, typical of "
+                "blow-offs, and deeply negative readings come with capitulation. Open interest: money in BTC futures. "
+                "Data: BGeometrics (last 4 years on the free plan).", fig, "Now: " + "; ".join(txt) + ".")
+    # Spot ETFs vs new supply: does the halving still matter to flows?
+    if bg is not None and "etf_btc_total" in bg and bg["etf_btc_total"].notna().any():
+        etf = bg["etf_btc_total"].dropna()
+        mined = (btc["IssTotUSD"] / btc["PriceUSD"]).dropna() if "IssTotUSD" in btc else None
+        flow30 = etf.diff(30).dropna()
+        fig = two_rows((0.5, 0.5))
+        fig.add_trace(line(etf.index, etf / 1e3, "ETF holdings (thousand BTC)", AQUA, hover="%{y:,.0f}k BTC"), row=1, col=1)
+        fw = flow30.resample("W-SUN").last().dropna()
+        fig.add_trace(go.Bar(x=fw.index, y=fw / 1e3, name="ETF net flow, 30 days", marker=dict(color=BLUE, line=dict(width=0)),
+                             hovertemplate="30-day ETF flow: %{y:,.1f}k BTC<extra></extra>"), row=2, col=1)
+        if mined is not None:
+            m30 = mined.rolling(30).sum()[flow30.index[0]:]
+            fig.add_trace(line(m30.index, m30 / 1e3, "Mined, 30 days", ORANGE, hover="%{y:,.1f}k BTC"), row=2, col=1)
+        style(fig, height=440)
+        fig.update_yaxes(title_text="thousand BTC", title_font=dict(color=TEXT2, size=11))
+        ratio = abs(flow30.iloc[-1]) / float(mined.rolling(30).sum().iloc[-1]) if mined is not None else np.nan
+        section("etf", "Spot ETF holdings and flows vs new supply",
+                "Top: BTC held by US spot ETFs. Bottom: their net buying or selling over 30 days against the BTC mined "
+                "in the same 30 days. When ETF flows dwarf new supply, the halving's supply cut matters less to price. "
+                "Data: BGeometrics, Coin Metrics.", fig,
+                f"ETFs hold {etf.iloc[-1] / 1e3:,.0f}k BTC; 30-day net flow {flow30.iloc[-1] / 1e3:+,.1f}k BTC vs "
+                f"{float(mined.rolling(30).sum().iloc[-1]) / 1e3:,.1f}k mined ({ratio:.1f}x).")
+    if CQ_PUBLIC and cq is not None and not cq.empty:
         def pick(prefix, prefer):
             cols = [c for c in cq.columns if c.startswith(prefix)]
             for want in prefer:
@@ -1419,7 +1553,8 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
     bgs = status.get("bgeometrics", {})
     src.append(("BGeometrics", str(bg.index.max().date()) if bg is not None and not bg.empty else "n/a"))
     cqs = status.get("cryptoquant", {})
-    src.append(("CryptoQuant (free plan)", str(cq.index.max().date()) if cq is not None and not cq.empty
+    src.append(("CryptoQuant (free plan, collected, not shown)" if not CQ_PUBLIC else "CryptoQuant (free plan)",
+                str(cq.index.max().date()) if cq is not None and not cq.empty
                 else ("n/a: " + str(cqs.get("error", ""))[:60] if cqs else "n/a")))
     src.append(("alternative.me Fear & Greed", status.get("fear_greed", {}).get("last_date", "n/a")))
     fred = [v.get("last_date") for k, v in status.items() if k.startswith("fred_") and isinstance(v, dict) and v.get("ok")]
@@ -1517,9 +1652,10 @@ footer {{ color:{TEXT2}; font-size:12px; border-top:1px solid #2a2a2a; margin-to
 {''.join(body)}
 <h2 class="group" id="refs">Cross-check elsewhere</h2><p class="gblurb">Free sites with charts this dashboard does not have. Links only.</p><ul>{refs}</ul>
 <footer>Data: <a href="https://coinmetrics.io/">Coin Metrics</a> Community Network Data (CC BY-NC 4.0), with Kraken public prices for days not yet published;
-supply in profit, NUPL, holder cost bases, terminal price, dominance and stablecoin supply: <a href="https://bgeometrics.com/">BGeometrics</a> (free tier);
+supply in profit, NUPL, holder cost bases, terminal price, dominance, stablecoin supply, short-term holder SOPR, funding
+rate, futures open interest and spot ETF holdings: <a href="https://bgeometrics.com/">BGeometrics</a> (free tier, personal non-commercial use);
 Fear &amp; Greed Index: <a href="https://alternative.me/crypto/fear-and-greed-index/">alternative.me</a>;
-funding rate, open interest and Coinbase premium: <a href="https://cryptoquant.com/">CryptoQuant</a> (free plan, personal use);
+{'funding rate, open interest and Coinbase premium: <a href="https://cryptoquant.com/">CryptoQuant</a> (free plan, personal use);' if CQ_PUBLIC else ''}
 macro and S&amp;P 500: <a href="https://fred.stlouisfed.org/">FRED, Federal Reserve Bank of St. Louis</a>.
 Scores, power-law bands and liquidity gauge are this dashboard's own formulas.</footer>
 </main></body></html>"""
