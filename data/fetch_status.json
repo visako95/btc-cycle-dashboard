@@ -24,8 +24,32 @@
     "last_date": "2026-12-06"
   },
   "fred_WALCL": {
-    "ok": false,
-    "error": "HTTPSConnectionPool(host='fred.stlouisfed.org', port=443): Read timed out. (read timeout=15)"
+    "ok": true,
+    "last_date": "2026-12-02"
   },
-  "fetched_utc": "2026-12-06 11:19"
+  "fred_RRPONTSYD": {
+    "ok": true,
+    "last_date": "2026-12-04"
+  },
+  "fred_WTREGEN": {
+    "ok": true,
+    "last_date": "2026-12-02"
+  },
+  "fred_DGS2": {
+    "ok": true,
+    "last_date": "2026-12-03"
+  },
+  "fred_DFF": {
+    "ok": true,
+    "last_date": "2026-12-03"
+  },
+  "fred_DTWEXBGS": {
+    "ok": true,
+    "last_date": "2026-11-27"
+  },
+  "fred_M2SL": {
+    "ok": true,
+    "last_date": "2026-10-01"
+  },
+  "fetched_utc": "2026-12-06 11:53"
 }
