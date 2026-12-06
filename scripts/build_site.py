@@ -228,8 +228,11 @@ def compute(btc):
     return ind
 
 
-def ladder(ind, btc):
-    """Today's BTC price at each overall-score level (all inputs move with price)."""
+LADDER_LEVELS = (0.01, 0.02, 0.03, 0.05, 0.08, 0.10, 0.15, 0.20, 0.30, 0.40, 0.50, 0.60)
+
+
+def ladder(ind, btc, levels=LADDER_LEVELS, hi=3.5, n=600):
+    """Today's BTC price at each overall-score level (all inputs move with price). Grid spans 0.3x to `hi` x price."""
     p = ind["price"]
     last = p.index[-1]
     hist = {"mayer": ind["mayer"].dropna().iloc[:-1].values,
@@ -238,7 +241,7 @@ def ladder(ind, btc):
     qlines = np.array([ind["qfits"][q][0] + ind["qfits"][q][1] * xq for q in QS_FINE])
     sma = float(ind["sma200d"].iloc[-1])
     p365 = at(p, last - pd.Timedelta(days=365))
-    grid = np.exp(np.linspace(np.log(p.iloc[-1] * 0.3), np.log(p.iloc[-1] * 3.5), 600))
+    grid = np.exp(np.linspace(np.log(p.iloc[-1] * 0.3), np.log(p.iloc[-1] * hi), n))
     pct = lambda h, v: (h <= v).mean()  # noqa: E731
     price_s = np.array([np.mean([(np.log10(g) >= qlines).mean(), pct(hist["mayer"], g / sma),
                                  pct(hist["roi"], np.log(g / p365))]) for g in grid])
@@ -255,8 +258,8 @@ def ladder(ind, btc):
                                      pct(hpu, iss_btc * g / iss_avg)]) for g in grid])
         score = (price_s + chain_s) / 2
     rows = []
-    for lvl in (0.01, 0.02, 0.03, 0.05, 0.08, 0.10, 0.15, 0.20, 0.30, 0.40, 0.50, 0.60):
-        hit = np.where(score >= lvl)[0]
+    for lvl in levels:
+        hit = np.where(score >= lvl - 1e-9)[0]
         if len(hit) and hit[0] > 0:
             rows.append((lvl, float(grid[hit[0]])))
     return rows
@@ -863,6 +866,77 @@ def blowoff_trades(ind, hi, lo):
     return out
 
 
+EXIT_JS = Path(__file__).with_name("exit_planner.js")
+
+
+def exit_planner(ind, btc, macro, low_v):
+    """Exit planner: sell in steps through risk bands (0.4-1.0) with a chosen profile and weighting, plus a replay on
+    past cycles. Two risk scales: (1) projected - log-even ladder from the cycle low (risk 0) to the peak you type
+    (risk 1.0); (2) today - the overall score's price ladder at today's inputs."""
+    p = ind["price"]
+    lv = [round(x, 2) for x in np.arange(0.40, 1.0001, 0.05)]
+    cur = {f"{x:.2f}": None for x in lv}
+    for lvl, px in ladder(ind, btc, levels=lv, hi=30, n=1500):
+        cur[f"{lvl:.2f}"] = round(px, 2)
+    v3 = {y: r for k, y, r in plan_backtest(ind) if k == "sell"}
+    cycles = []
+    for h, pk, lo in zip(HALVINGS, PEAKS[1:], BOTTOMS):
+        h = pd.Timestamp(h)
+        days = pd.date_range(h + pd.Timedelta(days=SELL_W0), h + pd.Timedelta(days=SELL_DAY))
+        cl = p.reindex(days).ffill()
+        sc = ind["score"].reindex(days).ffill()
+        brk = bmsb_break(ind, h + pd.Timedelta(days=BREAK_FROM))
+        bdate = h + pd.Timedelta(days=SELL_DAY)
+        if brk is not None and brk < bdate:
+            bdate = brk
+        yr = pd.Timestamp(pk).year
+        if cl.isna().any() or yr not in v3:
+            continue
+        cycles.append(dict(year=yr, low=round(at(p, lo), 4), peak=round(at(p, pk), 2), backstop=round(at(p, bdate), 2),
+                           v3=round(v3[yr], 4), close=[round(float(x), 2) for x in cl.values],
+                           score=[None if pd.isna(x) else round(float(x), 3) for x in sc.values]))
+    eur = None
+    if macro is not None and "DEXUSEU" in macro and macro["DEXUSEU"].notna().any():
+        e = macro["DEXUSEU"].dropna()
+        eur = dict(rate=round(float(e.iloc[-1]), 4), date=f"{e.index[-1]:%d %b %Y}")
+    data = dict(price=round(float(p.iloc[-1]), 2), low=round(low_v, 2), peak_default=int(round(at(p, PEAKS[-1]), -3)),
+                multiples=[round(at(p, pk) / at(p, lo), 1) for lo, pk in zip(BOTTOMS, PEAKS[1:])],
+                score_now=round(float(ind["score"].iloc[-1]), 3),
+                tops_score=[round(at(ind["score"], pk), 2) for pk in PEAKS[1:]],
+                cur=cur, cycles=cycles, eurusd=eur["rate"] if eur else None)
+    js = EXIT_JS.read_text().replace("__DATA__", json.dumps(data, separators=(",", ":")))
+    seg = lambda k, opts: (f'<div class="seg" data-k="{k}">'  # noqa: E731
+                           + "".join(f'<button type="button" data-v="{v}">{t}</button>' for v, t in opts) + "</div>")
+    eur_txt = (f"Euro amounts use the ECB-based rate on FRED ({eur['rate']:.4f} USD per EUR, {eur['date']}), "
+               "so they are today's euros, not 2029's." if eur else "Euro view turns on once the EUR/USD rate is fetched.")
+    return f"""<section id="exit"><h3>Exit planner: sell in steps on the way up</h3>
+<p class="how">A what-if calculator, not a new rule. Pick how much BTC to sell, a risk profile (where you start selling)
+and how to spread the sales. Each profile sells a slice at every risk band from its starting band up to the top band;
+the strategy sets the slice sizes. Your actual plan above stays the sell rule.</p>
+<div class="xt-controls">
+<label>Amount of BTC<input id="xt-amt" type="number" inputmode="decimal" min="0" step="any"></label>
+<div class="xt-k">Risk scale</div>{seg("mode", [("proj", "Projected peak"), ("cur", "Today's score bands")])}
+<div id="xt-proj-inputs" class="xt-row">
+<label>Projected peak ($)<input id="xt-peak" type="number" inputmode="decimal" min="0" step="any"></label>
+<label>Cycle low ($) = risk 0<input id="xt-low" type="number" inputmode="decimal" min="0" step="any"></label>
+</div>
+<div class="xt-k">Sell at each band's</div>{seg("pos", [("beg", "Beginning"), ("mid", "Middle"), ("top", "Top")])}
+<div class="xt-k">Strategy</div>{seg("strat", [("con", "Constant"), ("lin", "Linear"), ("exp", "Exponential")])}
+<div class="dim" id="xt-formula"></div>
+<div class="xt-k">Show values as</div>{seg("unit", [("usd", "$"), ("eur", "&euro;"), ("pct", "% of coins")])}
+</div>
+<p class="now" id="xt-summary"></p>
+<div class="tablewrap"><table id="xt-table" class="tight xt"></table></div>
+<h3>Price at each risk band</h3>
+<div class="tablewrap"><table id="xt-bands" class="narrow"></table></div>
+<h3>Would it have worked? Past cycles</h3>
+<div class="tablewrap"><table id="xt-bt" class="tight xt"></table></div>
+<p class="how" id="xt-bt-note"></p>
+<p class="dim">Default peak = the 2025 peak close; type your own. {eur_txt} Your inputs are saved only in this
+browser on this device and are never sent anywhere. <button type="button" id="xt-reset" class="xt-link">Reset</button></p>
+<script>{js}</script></section>"""
+
+
 # ---------- page ----------
 def build():
     d = load()
@@ -1053,6 +1127,7 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
             "where the sell steps fired. Green triangles: where the buy steps fired. This is what following the "
             "plan mechanically would have done.", replay_fig(ind),
             f"Sell steps averaged {sells_bt} of the peak close; buy steps averaged {buys_bt} the cycle low.")
+    body.append(exit_planner(ind, btc, macro, low_v))
 
     # ===== Cycle-break monitor =====
     group("monitor", "Cycle-break monitor", "Is the four-year cycle still behaving as it did? Each test compares this "
@@ -1703,7 +1778,7 @@ REFERENCES = [
 
 def render(body, notes, now, last):
     note_html = "".join(f'<div class="note">{n}</div>' for n in notes)
-    nav = "".join(f'<a href="#{sid}">{t}</a>' for sid, t in (("overview", "Overview"), ("plan", "Plan"), ("monitor", "Cycle break"), ("valuation", "Valuation"),
+    nav = "".join(f'<a href="#{sid}">{t}</a>' for sid, t in (("overview", "Overview"), ("plan", "Plan"), ("exit", "Exit planner"), ("monitor", "Cycle break"), ("valuation", "Valuation"),
                                                               ("onchain", "On-chain"), ("timing", "Cycle timing"),
                                                               ("macro", "Macro"), ("refs", "Links")))
     refs = "".join(f'<li><a href="{u}" rel="noopener">{n}</a>{" - " + d if d else ""}</li>' for n, u, d in REFERENCES)
@@ -1751,6 +1826,18 @@ table.timing td:last-child {{ white-space:normal; }}
 .verdict.alarm {{ background:#2f1a1a; border-color:#6a2a2a; }}
 .dim {{ color:{TEXT2}; font-size:11.5px; }}
 .verdict.plan {{ background:#2a2412; border-color:#5a4a1a; }}
+.xt-controls {{ margin:6px 0 4px; }}
+.xt-controls label, .xt-k {{ display:block; color:{TEXT2}; font-size:13px; margin:6px 0 3px; }}
+.xt-controls input {{ display:block; margin-top:3px; width:170px; background:#111; color:{TEXT}; border:1px solid #3a3a3a;
+  border-radius:8px; padding:8px 10px; font-size:16px; }}
+.xt-row {{ display:flex; flex-wrap:wrap; gap:0 16px; }}
+.seg {{ display:inline-flex; border:1px solid #3a3a3a; border-radius:8px; overflow:hidden; }}
+.seg button {{ background:#1c1c1c; color:{TEXT2}; border:0; border-right:1px solid #3a3a3a; padding:8px 12px; font-size:13.5px; }}
+.seg button:last-child {{ border-right:0; }}
+.seg button.on {{ background:#13304f; color:#8cc4ff; }}
+.seg button:disabled {{ opacity:0.4; }}
+table.xt td.sell {{ color:#7fe08f; }}
+.xt-link {{ background:none; border:0; color:#6aabf1; padding:0; font-size:12px; text-decoration:underline; }}
 section {{ padding:6px 0 4px; scroll-margin-top:52px; }}
 .how {{ color:{TEXT2}; font-size:13px; margin:0 0 4px; }}
 .now {{ font-size:13.5px; margin:4px 0 10px; }}

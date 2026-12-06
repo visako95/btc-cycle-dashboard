@@ -47,6 +47,7 @@ FRED_SERIES = {
     "DGS2": "2-year Treasury yield (%)",
     "DFF": "Effective fed funds rate (%)",
     "DTWEXBGS": "Broad US dollar index",
+    "DEXUSEU": "US dollars per euro (daily, for the exit planner euro view)",
     "M2SL": "M2 money supply ($bn, monthly)",
 }
 FRED_LICENSED = {"SP500": "S&P 500 index (S&P Dow Jones Indices; cache only)"}
