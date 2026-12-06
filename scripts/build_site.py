@@ -900,6 +900,7 @@ def exit_planner(ind, btc, macro, low_v):
         e = macro["DEXUSEU"].dropna()
         eur = dict(rate=round(float(e.iloc[-1]), 4), date=f"{e.index[-1]:%d %b %Y}")
     data = dict(price=round(float(p.iloc[-1]), 2), low=round(low_v, 2), peak_default=int(round(at(p, PEAKS[-1]), -3)),
+                prev_peak=round(at(p, PEAKS[-1]), 2),
                 multiples=[round(at(p, pk) / at(p, lo), 1) for lo, pk in zip(BOTTOMS, PEAKS[1:])],
                 score_now=round(float(ind["score"].iloc[-1]), 3),
                 tops_score=[round(at(ind["score"], pk), 2) for pk in PEAKS[1:]],
@@ -920,6 +921,7 @@ the strategy sets the slice sizes. Your actual plan above stays the sell rule.</
 <label>Projected peak ($)<input id="xt-peak" type="number" inputmode="decimal" min="0" step="any"></label>
 <label>Cycle low ($) = risk 0<input id="xt-low" type="number" inputmode="decimal" min="0" step="any"></label>
 </div>
+<div id="xt-helper" class="xt-helper"></div>
 <div class="xt-k">Sell at each band's</div>{seg("pos", [("beg", "Beginning"), ("mid", "Middle"), ("top", "Top")])}
 <div class="xt-k">Strategy</div>{seg("strat", [("con", "Constant"), ("lin", "Linear"), ("exp", "Exponential")])}
 <div class="dim" id="xt-formula"></div>
@@ -1837,6 +1839,8 @@ table.timing td:last-child {{ white-space:normal; }}
 .seg button.on {{ background:#13304f; color:#8cc4ff; }}
 .seg button:disabled {{ opacity:0.4; }}
 table.xt td.sell {{ color:#7fe08f; }}
+.xt-helper .seg {{ margin-bottom:4px; }}
+.xt-helper .dim {{ max-width:620px; }}
 .xt-link {{ background:none; border:0; color:#6aabf1; padding:0; font-size:12px; text-decoration:underline; }}
 section {{ padding:6px 0 4px; scroll-margin-top:52px; }}
 .how {{ color:{TEXT2}; font-size:13px; margin:0 0 4px; }}

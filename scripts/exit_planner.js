@@ -57,6 +57,31 @@
     $("xt-formula").textContent = FORMULA[ST.strat];
   }
 
+  // Peak-range helper: extrapolate the shrinking low-to-peak multiples of the last three cycles (log scale).
+  function peakRange() {
+    var m = D.multiples.slice(-3).map(Math.log), L = +ST.low;
+    if (m.length < 3 || !(L > 0)) return [];
+    var slope = (m[2] - m[0]) / 2, mean = (m[0] + m[1] + m[2]) / 3, step = m[2] - m[1];
+    return [["Low", "straight-line trend through the last three cycles", Math.exp(mean + 2 * slope)],
+            ["Middle", "shrinks as much as last time", Math.exp(m[2] + step)],
+            ["High", "shrinks half as much as last time", Math.exp(m[2] + step / 2)]].map(function (x) {
+      return { name: x[0], how: x[1], mult: x[2], peak: Math.round(L * x[2] / 1000) * 1000 };
+    });
+  }
+
+  function drawHelper() {
+    var pr = peakRange(), el = $("xt-helper");
+    if (!pr.length) { el.innerHTML = ""; return; }
+    var last = D.prev_peak;
+    el.innerHTML = '<div class="xt-k">Peak-range helper (tap to use)</div><div class="seg">' + pr.map(function (x) {
+      return '<button type="button" data-peak="' + x.peak + '"' + (+ST.peak === x.peak ? ' class="on"' : "") + ">" + x.name + " " +
+             money(x.peak, true) + "</button>";
+    }).join("") + '</div><div class="dim">' + pr.map(function (x) {
+      return x.name + ": " + x.mult.toFixed(1) + "x the low (" + x.how + "), " + (x.peak / last).toFixed(2) + "x the 2025 peak";
+    }).join(". ") + ". Low-to-peak multiples were " + D.multiples.slice(-3).map(function (v) { return v + "x"; }).join(", ") +
+      ". Three data points, so treat these as a range, not a forecast; they move with the cycle low.</div>";
+  }
+
   function drawSummary() {
     var t;
     if (ST.mode === "proj") {
@@ -168,7 +193,7 @@
       "anything unsold is sold the way your plan does (trend break after day 450, else day 535). Before Finnish tax.";
   }
 
-  function draw() { drawControls(); drawSummary(); drawTable(); drawBands(); drawReplay(); }
+  function draw() { drawControls(); drawHelper(); drawSummary(); drawTable(); drawBands(); drawReplay(); }
 
   document.querySelectorAll("#exit .seg").forEach(function (g) {
     g.addEventListener("click", function (e) {
@@ -180,8 +205,13 @@
   [["xt-amt", "amt"], ["xt-peak", "peak"], ["xt-low", "low"]].forEach(function (p) {
     $(p[0]).addEventListener("input", function (e) {
       var v = parseFloat(e.target.value);
-      if (!isNaN(v) && v >= 0) { ST[p[1]] = v; if (p[1] === "low") ST.lowSet = true; save(); drawSummary(); drawTable(); drawBands(); drawReplay(); }
+      if (!isNaN(v) && v >= 0) { ST[p[1]] = v; if (p[1] === "low") ST.lowSet = true; save(); drawHelper(); drawSummary(); drawTable(); drawBands(); drawReplay(); }
     });
+  });
+  $("xt-helper").addEventListener("click", function (e) {
+    var b = e.target.closest("button");
+    if (!b) return;
+    ST.peak = +b.dataset.peak; save(); draw();
   });
   $("xt-reset").addEventListener("click", function () {
     ST = { mode: "proj", pos: "mid", strat: "lin", unit: "usd", amt: 1, peak: D.peak_default, low: Math.round(D.low), lowSet: false };
