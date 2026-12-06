@@ -102,9 +102,9 @@
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 8h ago (credit guard)",
+    "skipped": "fetched 9h ago (credit guard)",
     "last_date": "2026-12-05",
     "rows": 30
   },
-  "fetched_utc": "2026-12-06 22:39"
+  "fetched_utc": "2026-12-06 22:57"
 }
