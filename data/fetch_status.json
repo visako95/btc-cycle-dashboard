@@ -63,7 +63,7 @@
   },
   "bgeometrics": {
     "ok": true,
-    "skipped": "fetched 1h ago (rate limit guard)"
+    "skipped": "fetched 2h ago (rate limit guard)"
   },
-  "fetched_utc": "2026-12-06 13:25"
+  "fetched_utc": "2026-12-06 13:56"
 }
