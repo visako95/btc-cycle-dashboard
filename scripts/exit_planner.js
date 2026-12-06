@@ -169,7 +169,7 @@
         }).join("") + "</tr>";
       });
       var v3 = avg(function (c) { return c.v3; });
-      h += '<tr><td><b>Your sell rule v3</b></td><td class="num now" colspan="4">' + pct(v3) + ' avg, worst ' +
+      h += '<tr><td><b>Your sell rule v3.1</b></td><td class="num now" colspan="4">' + pct(v3) + ' avg, worst ' +
            pct(mn(function (c) { return c.v3; })) + "<br><span class=\"dim\">needs no peak guess</span></td></tr>";
       note = "Average share of each cycle's peak close collected (2013, 2017, 2021, 2025), if you had set the peak exactly, " +
              "25% too low, or 25% / 50% too high. A guess that is a bit too high can score better than an exact one: fewer coins " +
@@ -183,7 +183,7 @@
         h += "<tr><td>" + pr[0] + "</td>" + vals.map(function (v) { return '<td class="num">' + pct(v) + "</td>"; }).join("") +
              '<td class="num now">' + pct(vals.reduce(function (a, b) { return a + b; }, 0) / vals.length) + "</td></tr>";
       });
-      h += "<tr><td><b>Your sell rule v3</b></td>" + cy.map(function (c) { return '<td class="num">' + pct(c.v3) + "</td>"; }).join("") +
+      h += "<tr><td><b>Your sell rule v3.1</b></td>" + cy.map(function (c) { return '<td class="num">' + pct(c.v3) + "</td>"; }).join("") +
            '<td class="num now">' + pct(avg(function (c) { return c.v3; })) + "</td></tr>";
       note = "Share of each cycle's peak close collected when sales follow the overall score as it was on each day " +
              "(no hindsight on the score itself).";
