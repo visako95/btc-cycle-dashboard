@@ -88,14 +88,14 @@
   },
   "ohlc_bitstamp": {
     "ok": true,
-    "calls": 6,
+    "calls": 1,
     "first": "2011-08-18",
     "last_date": "2026-12-06",
     "rows": 5590
   },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 6h ago",
+    "skipped": "fetched 7h ago",
     "rows": 2511,
     "first": "2020-01-21",
     "last_date": "2026-12-05"
@@ -106,5 +106,5 @@
     "last_date": "2026-12-05",
     "rows": 30
   },
-  "fetched_utc": "2026-12-06 22:36"
+  "fetched_utc": "2026-12-06 22:39"
 }
