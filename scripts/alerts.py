@@ -87,6 +87,15 @@ def main():
                             f"({st['trigger']}, today ≈ {money(st.get('level'))}) doesn't hit first, you {verb.lower()} on "
                             f"that date.\n\nDashboard: {site}")
                     events.append((key, f"⏰ {left} days to {verb.lower()} step {st['step']} deadline ({st['latest']})", body))
+        dca = plan.get("dca") or {}
+        if dca.get("active") and dca["id"] not in state["notified"]:
+            why = "; ".join(dca.get("why") or []) or "price above the 200-week SMA, score above 0.08"
+            body = (f"@{owner} **Weekly buy (buy plan v2): {dca['units']} unit{'s' if dca['units'] != 1 else ''} this week.**"
+                    f"\n\n- Week closing {dca['week_end']}: weekly close {money(dca['close'])}\n- Why: {why}\n"
+                    f"- One unit = half A of your buy money divided by {dca['weeks']}. Stop when half A is used up.\n"
+                    f"- Window {dca['window'][0]} to {dca['window'][1]}. The four signal buys (12.5% each) come as "
+                    f"separate emails.\n\nSpot only, no leverage.\n\nDashboard: {site}#buyplan")
+            events.append((dca["id"], f"🟢 Weekly buy: {dca['units']} unit{'s' if dca['units'] != 1 else ''} (buy plan v2)", body))
         net = plan.get("net") or {}
         if net.get("armed") and not net.get("fired") and net["id"] not in state["notified"]:
             body = (f"@{owner} **Near-miss net armed (sell rule v3.1).** BTC reached {net['arm']}x its 20-week average "

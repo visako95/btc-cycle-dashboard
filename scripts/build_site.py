@@ -108,7 +108,8 @@ def load():
     return dict(btc=btc, fng=read(DATA / "fear_greed.csv"), macro=read(DATA / "macro.csv"),
                 bg=tidy_bg(read(CACHE / "bgeometrics.csv")), lic=read(CACHE / "macro_licensed.csv"),
                 cq=read(CACHE / "cryptoquant.csv"), cz=read(CACHE / "coinalyze.csv"), gold=read(DATA / "gold.csv"),
-                stables=read(DATA / "stablecoins.csv"), dvol=read(DATA / "dvol.csv"), status=status)
+                stables=read(DATA / "stablecoins.csv"), dvol=read(DATA / "dvol.csv"), ohlc=read(DATA / "ohlc.csv"),
+                status=status)
 
 
 def at(s, date):
@@ -423,6 +424,7 @@ def buy_steps(ind, halving, lad):
     h = pd.Timestamp(halving)
     day = lambda k: h + pd.Timedelta(days=k)  # noqa: E731
     w0, w1 = day(BUY_W0), day(BUY_W1)
+    bshare = 12.5 if h >= V2_FROM else 25  # plan v2: half the money in four signal buys, half as weekly buys
     ladp = dict(lad)
     mv = ind.get("mvrv", pd.Series(dtype=float))
     defs = [(1, sc <= 0.15, BUY_W1, "Overall score falls to 0.15", ladp.get(0.15)),
@@ -431,14 +433,14 @@ def buy_steps(ind, halving, lad):
     out = []
     for i, cond, tday, text, lvl in defs:
         fired, when, why = _when(cond, w0, w1, day(tday), last)
-        out.append(dict(id=f"buy-{h.year}-{i}", side="buy", step=i, share=25, opens=w0, latest=day(tday),
+        out.append(dict(id=f"buy-{h.year}-{i}", side="buy", step=i, share=bshare, opens=w0, latest=day(tday),
                         trigger=text, level=lvl, fired=fired, when=when, why=why))
     wk = ind["weekly"].dropna()
     above = (wk["close"] > wk["sma20w"]) & (wk["close"] > wk["ema21w"])
     s3 = out[2]
     start4 = s3["when"] if s3["fired"] else w1 + pd.Timedelta(days=1)
     fired, when, why = _when(above, start4, w1, w1, last)
-    out.append(dict(id=f"buy-{h.year}-4", side="buy", step=4, share=25, opens=w0, latest=w1,
+    out.append(dict(id=f"buy-{h.year}-4", side="buy", step=4, share=bshare, opens=w0, latest=w1,
                     trigger="Weekly close back above the support band (after step 3)",
                     level=float(wk[["sma20w", "ema21w"]].iloc[-1].max()), fired=fired, when=when, why=why))
     for st in out:
@@ -899,6 +901,332 @@ def blowoff_trades(ind, hi, lo):
     return out
 
 
+
+# ---------- price action (weekly candles, BMSB, long SMAs) and buy plan v2 ----------
+PA_JS = Path(__file__).with_name("price_action.js")
+PA_LINES = (50, 100, 200, 300, 400)
+DCA_LINES = (200, 300, 400)      # buy plan v2: +1 unit for each of these averages above the weekly close
+DCA_SHARE, DCA_WEEKS = 0.5, 30   # half the buy money as weekly buys, one unit = that half / 30
+V2_FROM = pd.Timestamp("2028-01-01")  # buy plan v2 applies from the 2028 halving
+
+
+def wilder_rsi(s, n=14):
+    d = s.diff()
+    up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+    dn = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+    return 100 - 100 / (1 + up / dn)
+
+
+def weekly_pa(ind, ohlc=None):
+    """Weekly frame (weeks end Sunday): candles (Bitstamp OHLC where available, else built from daily closes),
+    BMSB (20W SMA + 21W EMA), 50/100/200/300/400W SMAs on weekly closes, weekly RSI, crosses."""
+    p = ind["price"]
+    cm = pd.DataFrame({"open": p.shift(1), "close": p})
+    cm["high"], cm["low"], cm["volume"] = cm[["open", "close"]].max(axis=1), cm[["open", "close"]].min(axis=1), np.nan
+    d = cm
+    if ohlc is not None and not ohlc.empty and {"open", "high", "low", "close"} <= set(ohlc.columns):
+        o = ohlc[["open", "high", "low", "close"] + (["volume"] if "volume" in ohlc else [])].astype(float)
+        d = o.combine_first(cm)
+    wk = d.resample("W-SUN").agg({"open": "first", "high": "max", "low": "min", "close": "last",
+                                  "volume": lambda x: x.sum(min_count=1)}).dropna(subset=["close"])
+    wc = p.resample("W-SUN").last().dropna()   # rules use Coin Metrics closes, same as the rest of the plan
+    W = pd.DataFrame({"c": wc, "s20": wc.rolling(20).mean(), "e21": wc.ewm(span=21, adjust=False).mean()})
+    for n in PA_LINES:
+        W[f"s{n}"] = wc.rolling(n).mean()
+    W["bh"], W["bl"] = W[["s20", "e21"]].max(axis=1), W[["s20", "e21"]].min(axis=1)
+    W["bull"] = (W["s20"] > W["s50"]) & (W["e21"] > W["s50"])
+    W["bear"] = (W["s20"] < W["s50"]) & (W["e21"] < W["s50"])
+    W["rsi"] = wilder_rsi(wc)
+    W["score"] = ind["score"].resample("W-SUN").last().reindex(W.index)
+    W["mvrv"] = ind["mvrv"].resample("W-SUN").last().reindex(W.index) if "mvrv" in ind else np.nan
+    g = (p.rolling(50).mean() > ind["sma200d"])
+    W["golden"] = g.resample("W-SUN").last().reindex(W.index).fillna(False).astype(bool)
+    wk = wk.reindex(wk.index.union(W.index))
+    return W, wk
+
+
+def bmsb_crosses(W):
+    W = W[W.index >= "2013-01-01"]  # earlier crosses sit on a handful of weekly closes
+    st = np.where(W["bull"], 1, np.where(W["bear"], -1, 0))
+    prev, ev = 0, []
+    for d, s in zip(W.index, st):
+        if s != 0 and prev != 0 and s != prev:
+            ev.append((d, "bull" if s == 1 else "death", float(W.at[d, "c"]), float(W.at[d, "s50"])))
+        if s != 0:
+            prev = s
+    return ev
+
+
+def _first(mask, a, b=None):
+    m = mask[a:b] if b is not None else mask[a:]
+    m = m[m.fillna(False).astype(bool)]
+    return m.index[0] if len(m) else None
+
+
+def dca_units(row):
+    """Buy plan v2 weekly units: 1, +1 per 200W/300W/400W average above the close, +1 if the score is 0.08 or less."""
+    u = 1 + sum(1 for n in DCA_LINES if not np.isnan(row[f"s{n}"]) and row["c"] < row[f"s{n}"])
+    return u + (1 if row["score"] <= 0.08 else 0)
+
+
+def buy_sim(W, h, low_v, plan, peak=None, ind=None):
+    """Average price paid / cycle low for one buy window. Signal buys use the real daily step fills; weekly buys use
+    weekly closes. Unfired steps and unspent cash buy at the window's last close (running cycle: the latest close)."""
+    h = pd.Timestamp(h)
+    s, e = h + pd.Timedelta(days=BUY_W0), min(h + pd.Timedelta(days=BUY_W1), W.index[-1])
+    weeks = W[s:e].index
+    if not len(weeks):
+        return None
+    last_px, btc = float(W.at[weeks[-1], "c"]), 0.0
+    if plan in ("v2", "dca"):
+        a = DCA_SHARE if plan == "v2" else 1.0
+        cash, unit = a, a / DCA_WEEKS
+        for d in weeks:
+            amt = min(cash, unit * dca_units(W.loc[d]))
+            btc += amt / W.at[d, "c"]
+            cash -= amt
+        btc += cash / last_px
+    if plan in ("v1", "v2"):
+        share = 0.25 if plan == "v1" else (1 - DCA_SHARE) / 4
+        end_px = float(ind["price"][:h + pd.Timedelta(days=BUY_W1)].iloc[-1])
+        btc += sum(share / (st["price"] if st["fired"] else end_px) for st in buy_steps(ind, h, []))
+    if plan == "tele":   # Telegram approach: 50% DCA below the 200W (heavier lower), 50% on four confirmations
+        e2 = min(e + pd.Timedelta(days=365), W.index[-1])
+        bw = W[peak:e2]
+        ph1 = list(bw[bw["c"] < bw["s200"]].index)[:20]
+        rest = 0.5
+        if ph1:
+            cash, unit = 0.5, 0.5 / 20
+            for d in ph1:
+                amt = min(cash, unit * (1 + sum(1 for n in DCA_LINES if W.at[d, "c"] < W.at[d, f"s{n}"])))
+                btc += amt / W.at[d, "c"]
+                cash -= amt
+            btc += cash / W.at[ph1[-1], "c"]
+            rest = 0
+        dc = _first(W["bear"], peak)
+        for mask in (W["c"] > W["bh"], W["golden"], W["c"] > W["s50"], W["bull"]):
+            d = _first(mask, dc + pd.Timedelta(days=1)) if dc is not None else None
+            btc += (0.125 + rest / 4) / (W.at[d, "c"] if d is not None else float(W["c"].iloc[-1]))
+    return (1.0 / btc) / low_v if btc > 0 else None
+
+
+def fakeouts(W, ind):
+    """Weekly closes back above the band or the 50W SMA between the BMSB/50W death cross and the cycle low
+    (or before buy step 3 in the running cycle), and how far price fell afterwards."""
+    p, out = ind["price"], []
+    lows = BOTTOMS[1:] + [None]
+    for pk, lo in zip(PEAKS[1:], lows):
+        dc = _first(W["bear"], pk)
+        if dc is None:
+            continue
+        end = pd.Timestamp(lo) if lo else W.index[-1]
+        seg = W[dc:end]
+        for name, mask in (("band", seg["c"] > seg["bh"]), ("50W", seg["c"] > seg["s50"])):
+            starts = mask & ~mask.shift(1, fill_value=False)
+            for d in starts[starts].index:
+                after = p[d:end] if lo else p[d:]
+                out.append((d, name, float(W.at[d, "c"]), float(after.min())))
+    return out
+
+
+def price_action_fig(W, wk):
+    last = W.index[-1]
+    view0 = last - pd.Timedelta(days=2 * 365)
+    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.64, 0.14, 0.22])
+    c = wk.dropna(subset=["open", "high", "low", "close"])
+    fig.add_trace(go.Candlestick(x=c.index, open=c["open"], high=c["high"], low=c["low"], close=c["close"],
+                                 name="BTC weekly", increasing=dict(line=dict(color=GREEN, width=1), fillcolor=GREEN),
+                                 decreasing=dict(line=dict(color=RED, width=1), fillcolor=RED), showlegend=False),
+                  row=1, col=1)
+    fig.add_trace(line(W.index, W["s20"], "20W SMA", ORANGE, 1.2), row=1, col=1)
+    fig.add_trace(line(W.index, W["e21"], "21W EMA", "#7fd16b", 1.2, fill="tonexty",
+                       fillcolor="rgba(160,150,40,0.35)"), row=1, col=1)
+    for n, col, dash, vis in ((50, BLUE, None, True), (100, YELLOW, "dash", "legendonly"), (200, "#e6e6e6", None, True),
+                              (300, MAGENTA, "dash", True), (400, AQUA, "dot", True)):
+        fig.add_trace(line(W.index, W[f"s{n}"], f"{n}W SMA", col, 1.5, dash=dash, visible=vis), row=1, col=1)
+    ev = bmsb_crosses(W)
+    for kind, sym, col, name in (("bull", "triangle-up", GREEN, "Bullish cross (band over 50W)"),
+                                 ("death", "triangle-down", RED, "Death cross (band under 50W)")):
+        pts = [x for x in ev if x[1] == kind]
+        if pts:
+            fig.add_trace(go.Scatter(x=[x[0] for x in pts], y=[x[3] for x in pts], mode="markers", name=name,
+                                     marker=dict(symbol=sym, size=11, color=col, line=dict(color="#000", width=1)),
+                                     hovertemplate=name + ": %{y:,.0f}<extra></extra>"), row=1, col=1)
+    v = c["volume"].dropna()
+    if len(v):
+        up = (c.loc[v.index, "close"] >= c.loc[v.index, "open"])
+        fig.add_trace(go.Bar(x=v.index, y=v, name="Weekly volume (Bitstamp, BTC)", showlegend=False,
+                             marker=dict(color=np.where(up, "rgba(10,172,35,0.55)", "rgba(235,98,99,0.55)"), line_width=0),
+                             hovertemplate="Volume: %{y:,.0f} BTC<extra></extra>"), row=2, col=1)
+        fig.add_trace(line(v.index, v.rolling(20).mean(), "20W avg volume", TEXT2, 1, hover="%{y:,.0f} BTC",
+                           showlegend=False), row=2, col=1)
+    fig.add_trace(line(W.index, W["rsi"], "Weekly RSI", MAGENTA, 1.4, hover="%{y:.0f}", showlegend=False), row=3, col=1)
+    style(fig, height=700)
+    for y, col in ((30, GREEN), (50, NEUTRAL), (70, RED)):
+        fig.add_hline(y=y, line=dict(color=col, width=1, dash="dot"), row=3, col=1)
+    fig.update_xaxes(rangeslider_visible=False, range=[view0, last + pd.Timedelta(days=21)])
+    vis = c[view0:]
+    lo_ = min(float(vis["low"].min()), float(W.loc[view0:, ["s400"]].min().min()) if W["s400"].notna().any() else 1e12)
+    hi_ = float(vis["high"].max())
+    ys = np.concatenate([c["low"].values, c["high"].values])
+    fig.update_yaxes(type="log", row=1, col=1, **log_ticks(ys[ys > 0]))
+    fig.update_yaxes(range=[np.log10(lo_ * 0.9), np.log10(hi_ * 1.1)], row=1, col=1)
+    fig.update_yaxes(title_text="USD", row=1, col=1)
+    fig.update_yaxes(title_text="Vol", row=2, col=1, tickformat="~s")
+    fig.update_yaxes(title_text="RSI", row=3, col=1, range=[10, 95], tickvals=[30, 50, 70])
+    fig.update_layout(legend=dict(y=-0.06), margin=dict(b=70))
+    return fig
+
+
+def pa_js(W, wk):
+    c = wk.dropna(subset=["open", "high", "low", "close"])
+    lines = W.reindex(c.index)
+    data = dict(x=[f"{d:%Y-%m-%d}" for d in c.index], lo=[round(float(v), 2) for v in c["low"]],
+                hi=[round(float(v), 2) for v in c["high"]], op=[round(float(v), 2) for v in c["open"]],
+                cl=[round(float(v), 2) for v in c["close"]],
+                mas=[[None if pd.isna(v) else round(float(v), 2) for v in lines[f"s{n}"]] for n in (50, 200, 300, 400)]
+                + [[None if pd.isna(v) else round(float(v), 2) for v in lines[k]] for k in ("s20", "e21")])
+    return PA_JS.read_text().replace("__DATA__", json.dumps(data, separators=(",", ":")))
+
+
+
+def price_action_html(ind, W, wk, last):
+    p = ind["price"]
+    lw = W.dropna(subset=["s20", "e21", "s50"]).iloc[-1]
+    px = float(lw["c"])
+    band = ("above" if px > lw["bh"] else "below" if px < lw["bl"] else "inside")
+    ev = bmsb_crosses(W)
+    deaths = [x for x in ev if x[1] == "death"]
+    last_ev = ev[-1] if ev else None
+    # drawdown after each past death cross (to the low before the next bullish cross)
+    dd = []
+    for d0, k, c0, _ in deaths:
+        nxt = [x for x in ev if x[0] > d0 and x[1] == "bull"]
+        seg = p[d0:nxt[0][0]] if nxt else p[d0:]
+        dd.append((d0, c0, float(seg.min()), not nxt))
+    past_dd = [lo / c0 - 1 for d0, c0, lo, open_ in dd if not open_]
+    if last_ev and last_ev[1] == "death":
+        cur = [x for x in dd if x[0] == last_ev[0]][0]
+        cross_txt = (f"Death cross since {last_ev[0]:%d %b %Y} at {usd(last_ev[2])}; low since then "
+                     f"{usd(cur[2])} ({cur[2] / cur[1] - 1:+.0%}). Past death crosses fell "
+                     + ", ".join(f"{x:+.0%}" for x in past_dd) + " before the next bullish cross.")
+    elif last_ev:
+        cross_txt = (f"Bullish cross since {last_ev[0]:%d %b %Y} at {usd(last_ev[2])}. After past bullish crosses "
+                     "price usually came back to test the band as support weeks later.")
+    else:
+        cross_txt = "n/a"
+    s50d, s200d = p.rolling(50).mean(), ind["sma200d"]
+    g = (s50d > s200d).dropna()
+    gch = g[g != g.shift()].index[-1] if len(g) else None
+    gold_txt = (f"{'Golden cross (50D above 200D)' if g.iloc[-1] else 'Death cross (50D below 200D)'} since "
+                f"{gch:%d %b %Y}: 50D {usd(s50d.iloc[-1])}, 200D {usd(s200d.iloc[-1])}")
+    rsi = float(W["rsi"].dropna().iloc[-1])
+    v = wk["volume"].dropna()
+    vol_txt = (f"{v.iloc[-1] / v.rolling(20).mean().iloc[-1]:.1f}x the 20-week average (Bitstamp; the current week "
+               "is still open)" if len(v) > 20 else "n/a (volume data builds from the next update)")
+    rows = [("Weekly close vs bull market support band", f"{band.title()}: {usd(px)} vs {usd(lw['bl'])}-{usd(lw['bh'])}",
+             "Bear rallies tend to fail at the band; bull markets hold above it"),
+            ("Band vs 50W SMA", cross_txt, "Death cross = band under the 50W; bullish cross = band back over it"),
+            ("50-day vs 200-day average", gold_txt, "Second confirmation in the Telegram sequence"),
+            ("Weekly RSI (14)", f"{rsi:.0f}", "Under 30 = oversold; a durable break above 50 helped confirm the 2023 bottom "
+             "and was a false start in Aug 2026")]
+    for n, note in ((50, "Reclaim = third confirmation"),
+                    (100, "Every top so far: after reaching the 100W, price went on to the 200W"),
+                    (200, "2018 low sat on it; 2022 low 34% under"),
+                    (300, "2022 low about 12% under on a daily close"),
+                    (400, "Deepest long average; a weekly close under it is new this cycle")):
+        val = lw[f"s{n}"]
+        if not np.isnan(val):
+            first_below = _first(W["c"] < W[f"s{n}"], PEAKS[-1])
+            fb = f"; first weekly close under it this cycle {first_below:%d %b %Y}" if first_below is not None else ""
+            rows.append((f"{n}-week SMA", f"{usd(val)} ({px / val - 1:+.0%}){fb}", note))
+    rows.append(("Weekly volume", vol_txt, "Capitulation lows came on volume spikes"))
+    fo = fakeouts(W, ind)
+    fo_txt = "; ".join(f"{d:%b %Y} {k} at {usd(c0)} then {lo / c0 - 1:+.0%}" for d, k, c0, lo in fo)
+    fig = price_action_fig(W, wk)
+    src = ("Candles: Bitstamp daily OHLC grouped into weeks (Monday-Sunday); averages and RSI use Coin Metrics weekly "
+           "closes, the same data as the plan's rules.") if wk["volume"].notna().any() else (
+           "Candles are built from daily closes until the Bitstamp OHLC history arrives (next daily update).")
+    return f"""<section id="pa-sec"><h3>Weekly price action</h3>
+<p class="how">Weekly candles with the bull market support band (20-week SMA + 21-week EMA, the shaded band), the 50,
+200, 300 and 400-week SMAs (tap 100W in the legend to add it), weekly volume and weekly RSI. Triangles mark when the band
+crosses the 50-week SMA. Drag or pinch to zoom; the price axis rescales to the weeks shown. {src}</p>
+{html_fig(fig, "pa-fig")}
+<p class="now" id="pa-live">Live price loading...</p>
+<div class="tablewrap"><table class="pa"><thead><tr><th>Price-action check</th><th>Now (weekly close {W.index[-1]:%d %b})</th>
+<th>Why it matters</th></tr></thead><tbody>
+{"".join(f'<tr><td>{a}</td><td class="now">{b_}</td><td class="dim">{c}</td></tr>' for a, b_, c in rows)}
+</tbody></table></div>
+<p class="verdict alarm">Fakeout guard: since 2018, every weekly close back above the band or the 50W SMA that came
+before the cycle low failed ({len(fo)} of {len(fo)}): {fo_txt}. So these reclaims only count after buy step 3 (overall
+score 0.08 or lower), which is exactly how step 4 is built.</p>
+<script>{pa_js(W, wk)}</script></section>"""
+
+
+def buy_plan_html(ind, W, nh, nxt_buy):
+    p = ind["price"]
+    rows, cyc = [], []
+    for h, pk, lo in zip(HALVINGS, PEAKS[1:], BOTTOMS[1:] + [None]):
+        lo_v = at(p, lo) if lo else float(p[pk:].min())
+        cyc.append((pd.Timestamp(lo).year if lo else f"{pd.Timestamp(pk).year + 1} so far", h, pk, lo_v, lo is None))
+    names = (("v1", "Plan v1 (this cycle): four signal buys, 25% each"),
+             ("v2", "<b>Plan v2 (from 2030): half weekly buys, half signal buys</b>"),
+             ("dca", "Weekly buys only (same 1-5 units)"),
+             ("tele", "Telegram approach: buy under the 200W, then on four confirmations"))
+    res = {}
+    for key, label in names:
+        vals = [buy_sim(W, h, lo_v, key, peak=pk, ind=ind) for _, h, pk, lo_v, _ in cyc]
+        past = [x for x, c in zip(vals, cyc) if x is not None and not c[4]]
+        res[key] = vals
+        rows.append(f"<tr><td>{label}</td>" + "".join(f'<td class="num">{x:.2f}x</td>' if x else "<td>-</td>" for x in vals)
+                    + f'<td class="num now">{np.mean(past):.2f}x</td><td class="num">{max(past):.2f}x</td></tr>')
+    head = "".join(f"<th>{c[0]}</th>" for c in cyc)
+    w0, w1 = nxt_buy[0]["opens"], nxt_buy[-1]["latest"]
+    lw = W.dropna(subset=["s200"]).iloc[-1]
+    u_now = dca_units(lw)
+    why = [f"{n}W" for n in DCA_LINES if not np.isnan(lw[f"s{n}"]) and lw["c"] < lw[f"s{n}"]]
+    why_txt = (("under the " + ", ".join(why) + " SMA") if why else "above the 200W SMA") + (
+        "; score 0.08 or lower" if lw["score"] <= 0.08 else "")
+    return f"""<section id="buyplan"><h3>Buy plan v2: accumulating the 2030 low</h3>
+<p class="how">Built from what has worked at past lows, Ben Cowen's habit of buying in the second half of the bear-market
+year and weighting buys to lower risk, and the Telegram channel's two-part approach (buy under the 200-week SMA, heavier
+near the 300 and 400-week, keep half for confirmations). Window {w0:%d %b %Y} to {w1:%d %b %Y} (days {BUY_W0}-{BUY_W1}
+after the ~{nh:%b %Y} halving). Spot only, never borrowed money.</p>
+<div class="tablewrap"><table class="rules"><tbody>
+<tr><td><b>Half A: weekly buys</b></td><td>Every Monday in the window, after the Sunday close. One unit = half A divided by
+{DCA_WEEKS}. Units that week: 1, plus 1 for each of the 200, 300 and 400-week SMAs above the weekly close, plus 1 if the
+overall score is 0.08 or lower (1 to 5). When half A runs out, stop; anything left buys in the last week.</td></tr>
+<tr><td><b>Half B: signal buys</b></td><td>12.5% each at B1 (score 0.15), B2 (price under the realised price), B3 (score
+0.08) and B4 (first weekly close back above the support band after B3). Any not fired by {w1:%d %b %Y} buy that day.</td></tr>
+<tr><td><b>Ignore</b></td><td>Band and 50W reclaims before B3 (every one failed since 2018), the first sweep of the
+early-year low, and any single indicator that "has to" print before the bottom.</td></tr>
+</tbody></table></div>
+<h3>Back-test: average price paid against the cycle low</h3>
+<div class="tablewrap"><table class="tight"><thead><tr><th>Plan (same buy window)</th>{head}<th>Average</th>
+<th>Worst</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>
+<p class="how">1.00x would be buying exactly at the low. Average and worst cover 2015, 2018 and 2022 only; the current
+cycle is still open, so its column treats unbought steps and unspent cash as bought at today's price. The Telegram approach bought nothing
+under the 200-week line in 2015 and 2018 (no weekly close below it) and paid up on confirmations. Weekly buys alone won in
+2018 and 2022 but would have bought heavily into this year's August-September rally; v2 keeps half on signals to
+limit that.</p>
+<p class="now">If v2 were running this week: {u_now} unit{"s" if u_now != 1 else ""} ({why_txt}). This cycle stays on plan
+v1 (step 4 pending).</p></section>"""
+
+
+
+def dca_state(W, nxt_buy, last):
+    """Buy plan v2 weekly buy for the alert job: active only inside the next buy window."""
+    w0, w1 = nxt_buy[0]["opens"], nxt_buy[-1]["latest"]
+    lw = W.dropna(subset=["c"]).iloc[-1]
+    active = bool(w0 <= last <= w1)
+    why = [f"under the {n}W SMA" for n in DCA_LINES if not np.isnan(lw[f"s{n}"]) and lw["c"] < lw[f"s{n}"]]
+    if lw["score"] <= 0.08:
+        why.append("overall score 0.08 or lower")
+    return {"id": f"dca-{W.index[-1]:%Y-%m-%d}", "active": active, "week_end": f"{W.index[-1]:%Y-%m-%d}",
+            "units": int(dca_units(lw)), "why": why, "window": [f"{w0:%Y-%m-%d}", f"{w1:%Y-%m-%d}"],
+            "weeks": DCA_WEEKS, "share": DCA_SHARE, "close": float(lw["c"])}
+
+
 EXIT_JS = Path(__file__).with_name("exit_planner.js")
 
 
@@ -981,6 +1309,7 @@ def build():
     ind = compute(btc)
     p, last, reg = ind["price"], ind["last"], ind["reg"]
     cz, gold, stables, dvol = d["cz"], d["gold"], d["stables"], d["dvol"]
+    PW, PWK = weekly_pa(ind, d.get("ohlc"))
     # Leverage: Coinalyze (summed across the main exchanges, longest history) if present, else BGeometrics.
     lev = {}
     if cz is not None and not cz.empty and "cz_funding" in cz and cz["cz_funding"].notna().sum() > 60:
@@ -1092,7 +1421,8 @@ def build():
 <td>50% at {BUBBLE_1}x and 50% at {BUBBLE_2}x the 20-week average; after a {NET_ARM}x reading, a {NET_DROP:.0%} drop
 sells the rest; anything unsold goes on {sl[-1]["latest"]:%d %b %Y} (day {SELL_DAY})</td></tr>
 <tr><td><b>Low</b></td><td>{l0:%d %b} to {l1:%d %b %Y}<br><span class="dim">{fmt(cw["lag"])} days after the last three tops</span></td>
-<td>Buys on triggers from {nxt_buy[0]["opens"]:%b %Y}; anything unbought on {nxt_buy[-1]["latest"]:%d %b %Y}</td></tr>
+<td>Buy plan v2: weekly buys (1-5 units) plus four signal buys from {nxt_buy[0]["opens"]:%d %b %Y}; anything
+unbought on {nxt_buy[-1]["latest"]:%d %b %Y}</td></tr>
 </tbody></table></div>
 <p class="how">Dates count from the next halving (~{nh:%d %b %Y}, {ind["nh_kind"]}) and update daily. The sell day is
 the plan's main action; the buy-back last date is only a backstop.</p>"""
@@ -1124,9 +1454,11 @@ left, in case the top comes early (2013 topped on day 371). Near-miss net (rule 
 everything left, in case a blow-off tops just short of {BUBBLE_1}x. {net_txt} {ext_txt}
 A price target may bring a step forward, never hold it back.</p>
 {plan_table(nxt_sell)}
-<h3>Then: buy back at the following bear market low (25% x 4 of the cash)</h3>
-<p class="how">Buy window {nxt_buy[0]["opens"]:%b %Y} to {nxt_buy[-1]["latest"]:%b %Y}. Past lows came {fmt(cw["low_d"])}
-days after a halving. {cur_low_txt} So buying follows valuation triggers, with the last date as a backstop.</p>
+<h3>Then: buy back at the following bear market low (buy plan v2)</h3>
+<p class="how">Buy window {nxt_buy[0]["opens"]:%d %b %Y} to {nxt_buy[-1]["latest"]:%d %b %Y} (the second half of the
+2030 midterm year into early 2031). Past lows came {fmt(cw["low_d"])} days after a halving. {cur_low_txt}
+Half the buy money goes in weekly buys, half in the four signal buys below (12.5% each). Details and the
+back-test: <a href="#buyplan">buy plan v2</a>.</p>
 {plan_table(nxt_buy)}
 </section>"""
     plan_status = (f"Price is {ind['ext20w'].iloc[-1]:.2f}x its 20-week average; the last weekly close is {band_txt} "
@@ -1171,6 +1503,10 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
             "plan mechanically would have done.", replay_fig(ind),
             f"Sell steps averaged {sells_bt} of the peak close; buy steps averaged {buys_bt} the cycle low.")
     body.append(exit_planner(ind, btc, macro, low_v))
+    body.append(buy_plan_html(ind, PW, nh, nxt_buy))
+    group("pa", "Price action", "Weekly candles with the bull market support band and the long weekly averages: "
+          "what price itself is doing, next to the valuation and on-chain readings.")
+    body.append(price_action_html(ind, PW, PWK, last))
 
     # ===== Cycle-break monitor =====
     group("monitor", "Cycle-break monitor", "Is the four-year cycle still behaving as it did? Each test compares this "
@@ -1344,20 +1680,6 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
 <div class="tablewrap"><table><thead><tr><th>Reading</th><th>Now</th><th>At past tops</th></tr></thead><tbody>
 {"".join(f'<tr><td>{a}</td><td class="num now">{b_}</td><td class="num">{c}</td></tr>' for a, b_, c in brow)}
 </tbody></table></div><p class="now">{act}</p></section>""")
-
-    wk = ind["weekly"].dropna()
-    wk = wk[wk.index >= wk.index[-1] - pd.Timedelta(days=4 * 365)]
-    fig = go.Figure()
-    fig.add_trace(line(wk.index, wk["sma20w"], "20W SMA", ORANGE, 1.6))
-    fig.add_trace(line(wk.index, wk["ema21w"], "21W EMA", AQUA, 1.6))
-    fig.add_trace(line(wk.index, wk["close"], "Weekly close", BLUE, 2))
-    style(fig, log=True, ytitle="USD")
-    lw = wk.iloc[-1]
-    section("bmsb", "Bull market support band",
-            "Weekly close against the 20-week simple and 21-week exponential averages. Bull markets hold above the "
-            "band; bear market rallies tend to fail at it.",
-            fig, f"Last weekly close {usd(lw['close'])}; band {usd(min(lw['sma20w'], lw['ema21w']))}-"
-                 f"{usd(max(lw['sma20w'], lw['ema21w']))} ({lw['close'] / lw['sma20w'] - 1:+.0%} vs 20W SMA).")
 
     cut = last - pd.Timedelta(days=8 * 365)
     fig = go.Figure()
@@ -1774,6 +2096,7 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
     plan_state = {"date": str(last.date()), "price": float(p.iloc[-1]), "score": round(sc, 3),
                   "zone": "low" if sc <= LOW_ZONE else "top" if sc >= TOP_ZONE else "mid",
                   "next_halving": str(nh.date()), "steps": [ser(st) for st in cur_buy + nxt_sell + nxt_buy],
+                  "dca": dca_state(PW, nxt_buy, last),
                   "net": {"id": f"net-{nh.year}", "armed": nm_next["armed"], "fired": nm_next["fire"] is not None,
                           "armed_on": str(nm_next["armed_on"].date()) if nm_next["armed_on"] is not None else None,
                           "high": nm_next["high"], "stop": nm_next["stop"], "arm": NET_ARM, "drop": NET_DROP},
@@ -1838,7 +2161,7 @@ REFERENCES = [
 
 def render(body, notes, now, last):
     note_html = "".join(f'<div class="note">{n}</div>' for n in notes)
-    nav = "".join(f'<a href="#{sid}">{t}</a>' for sid, t in (("overview", "Overview"), ("plan", "Plan"), ("exit", "Exit planner"), ("monitor", "Cycle break"), ("valuation", "Valuation"),
+    nav = "".join(f'<a href="#{sid}">{t}</a>' for sid, t in (("overview", "Overview"), ("plan", "Plan"), ("pa", "Price action"), ("buyplan", "Buy plan"), ("exit", "Exit planner"), ("monitor", "Cycle break"), ("valuation", "Valuation"),
                                                               ("onchain", "On-chain"), ("timing", "Cycle timing"),
                                                               ("macro", "Macro"), ("refs", "Links")))
     refs = "".join(f'<li><a href="{u}" rel="noopener">{n}</a>{" - " + d if d else ""}</li>' for n, u, d in REFERENCES)
@@ -1898,6 +2221,11 @@ table.timing td:last-child {{ white-space:normal; }}
 .seg button:disabled {{ opacity:0.4; }}
 table.xt td.sell {{ color:#7fe08f; }}
 #blowoff td:first-child {{ min-width:130px; }}
+table.rules td, table.pa td {{ white-space:normal; vertical-align:top; }}
+table.rules td:first-child {{ min-width:96px; }}
+table.pa td:first-child {{ min-width:120px; }}
+table.pa td:nth-child(2) {{ min-width:170px; }}
+table.pa td:nth-child(3) {{ min-width:150px; font-size:12.5px; }}
 .xt-helper .seg {{ margin-bottom:4px; }}
 .xt-helper .dim {{ max-width:620px; }}
 .xt-link {{ background:none; border:0; color:#6aabf1; padding:0; font-size:12px; text-decoration:underline; }}

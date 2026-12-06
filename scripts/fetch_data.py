@@ -86,7 +86,8 @@ CQ_ENDPOINTS = {  # endpoint: (prefix for columns, extra query parameters)
     "taker-buy-sell-stats": ("cq_taker", {"exchange": "all_exchange"}),
 }
 # Added 06 Dec 2026 (all free):
-KRAKEN_GOLD = "https://api.kraken.com/0/public/OHLC?pair=PAXGUSD&interval={}"  # PAXG = 1 troy ounce of gold
+KRAKEN_GOLD = "https://api.kraken.com/0/public/OHLC?pair=PAXGUSD&interval={}"
+BITSTAMP_OHLC = "https://www.bitstamp.net/api/v2/ohlc/btcusd/"  # free, no key; daily candles since Aug 2011  # PAXG = 1 troy ounce of gold
 LLAMA_STABLES = "https://stablecoins.llama.fi/stablecoincharts/all"            # no key
 DERIBIT_DVOL = "https://www.deribit.com/api/v2/public/get_volatility_index_data"  # no key
 COINALYZE = "https://api.coinalyze.net/v1/{}"  # free key, 40 calls/min (one call per symbol)
@@ -221,6 +222,40 @@ def fetch_gold():
     new.index.name = "date"
     new.sort_index().to_frame().to_csv(out)
     status["gold_paxg"] = {"ok": True, "first": str(new.index.min().date()), "last_date": str(new.index.max().date())}
+
+
+def fetch_ohlc():
+    """Daily BTC/USD candles (open, high, low, close, volume in BTC) from Bitstamp, for the weekly price-action chart.
+    Full history once (about six calls of 1,000 days), then only the last few days. Today's candle is still open."""
+    out = DATA / "ohlc.csv"
+    old = pd.read_csv(out, index_col="date", parse_dates=True) if out.exists() else None
+    start = (old.index.max() - pd.Timedelta(days=5)) if old is not None and len(old) > 1000 else pd.Timestamp("2011-08-18")
+    ts, now = int(start.timestamp()), int(datetime.now(timezone.utc).timestamp())
+    rows, calls = [], 0
+    for _ in range(12):
+        r = get(BITSTAMP_OHLC, params={"step": 86400, "limit": 1000, "start": ts}).json()
+        calls += 1
+        data = (r.get("data") or {}).get("ohlc") or []
+        if not data:
+            break
+        rows += data
+        last_ts = int(data[-1]["timestamp"])
+        if len(data) < 1000 or last_ts >= now - 86400 or last_ts < ts:
+            break
+        ts = last_ts + 86400
+        time.sleep(1)
+    if not rows:
+        raise RuntimeError(f"no rows: {str(r)[:120]}")
+    df = pd.DataFrame(rows)
+    df["date"] = pd.to_datetime(df["timestamp"].astype("int64"), unit="s").dt.normalize()
+    df = df.groupby("date")[["open", "high", "low", "close", "volume"]].last().astype(float)
+    df = df[(df[["open", "high", "low", "close"]] > 0).all(axis=1)]
+    if old is not None:
+        df = df.combine_first(old)
+    df.index.name = "date"
+    df.sort_index().to_csv(out)
+    status["ohlc_bitstamp"] = {"ok": True, "calls": calls, "first": str(df.index.min().date()),
+                               "last_date": str(df.index.max().date()), "rows": int(len(df))}
 
 
 def fetch_stablecoins():
@@ -561,7 +596,8 @@ def main():
     except Exception as e:  # noqa: BLE001
         status["bgeometrics"] = {"ok": False, "error": clean(e, os.environ.get("BGEOMETRICS_KEY", ""))}
     probe_coinglass()
-    for name, fn in (("gold_paxg", fetch_gold), ("stablecoins_defillama", fetch_stablecoins), ("dvol_deribit", fetch_dvol)):
+    for name, fn in (("gold_paxg", fetch_gold), ("stablecoins_defillama", fetch_stablecoins), ("dvol_deribit", fetch_dvol),
+                     ("ohlc_bitstamp", fetch_ohlc)):
         try:
             fn()
         except Exception as e:  # noqa: BLE001
