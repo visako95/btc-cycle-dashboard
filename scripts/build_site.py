@@ -92,12 +92,21 @@ def read(path):
     return pd.read_csv(path, index_col="date", parse_dates=True).sort_index() if path.exists() else None
 
 
+def tidy_bg(bg):
+    """Older fetches stored per-exchange fields as col__field; keep the all-exchange total as the main column."""
+    if bg is None:
+        return bg
+    if "oi_futures__openInterestFutures" in bg:
+        bg["oi_futures"] = bg["oi_futures__openInterestFutures"]
+    return bg[[c for c in bg.columns if "__" not in c]]
+
+
 def load():
     btc = read(DATA / "btc.csv")
     btc = btc[~btc.index.duplicated(keep="last")].asfreq("D")
     status = json.loads((DATA / "fetch_status.json").read_text()) if (DATA / "fetch_status.json").exists() else {}
     return dict(btc=btc, fng=read(DATA / "fear_greed.csv"), macro=read(DATA / "macro.csv"),
-                bg=read(CACHE / "bgeometrics.csv"), lic=read(CACHE / "macro_licensed.csv"),
+                bg=tidy_bg(read(CACHE / "bgeometrics.csv")), lic=read(CACHE / "macro_licensed.csv"),
                 cq=read(CACHE / "cryptoquant.csv"), status=status)
 
 

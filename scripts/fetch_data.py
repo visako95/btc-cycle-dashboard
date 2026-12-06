@@ -230,11 +230,14 @@ def fetch_bgeometrics():
             r.raise_for_status()
             df = pd.DataFrame(r.json())
             vals = [c for c in df.columns if c not in ("d", "unixTs", "date", "time")]
-            idx = pd.to_datetime(df["d"])
-            for i, v in enumerate(vals):  # first field keeps the plain name; any extras get a suffix
-                ser = pd.Series(pd.to_numeric(df[v], errors="coerce").values, index=idx, name=col if i == 0 else f"{col}__{v}")
-                if ser.notna().any():
-                    cols.append(ser[~ser.index.duplicated(keep="last")])
+            parts = ep.split("-")
+            camel = parts[0] + "".join(x.capitalize() for x in parts[1:])  # e.g. openInterestFutures = all exchanges
+            main = camel if camel in vals else vals[0]
+            idx = pd.to_datetime(df["d"].astype(str).str[:10], errors="coerce")  # some rows carry times
+            ser = pd.Series(pd.to_numeric(df[main], errors="coerce").values, index=idx, name=col)
+            ser = ser[ser.index.notna()].groupby(level=0).mean()  # several readings a day -> daily average
+            if ser.notna().any():
+                cols.append(ser.rename(col))
             last[col] = now.isoformat()
             done.append(ep)
         except Exception as e:  # noqa: BLE001
