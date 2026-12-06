@@ -17,6 +17,9 @@ A personal Bitcoin cycle dashboard built from free data only. It updates itself 
 
 Cycle dates (peaks, lows, halvings) live in `scripts/cycle_dates.py`.
 
+The liquidity charts need a free FRED API key, stored as the repository secret `FRED_API_KEY`
+(Settings → Secrets and variables → Actions). Everything else works without it.
+
 ## Data and credits
 - [Coin Metrics](https://coinmetrics.io/) Community Network Data, licensed CC BY-NC 4.0 (non-commercial use with attribution)
 - [Kraken](https://www.kraken.com/) public price feed, only for recent days Coin Metrics has not yet published

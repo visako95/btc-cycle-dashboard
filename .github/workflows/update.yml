@@ -27,6 +27,8 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Fetch data
         run: python scripts/fetch_data.py
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}   # optional, free; see README
       - name: Build dashboard
         run: python scripts/build_site.py
       - name: Save data to the repo

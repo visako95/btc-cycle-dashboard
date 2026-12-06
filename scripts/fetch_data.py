@@ -12,6 +12,7 @@ Sources (all free, no API keys):
 """
 import io
 import json
+import os
 import sys
 import time
 from datetime import datetime, timezone
@@ -33,6 +34,8 @@ CM_METRICS = [
 KRAKEN = "https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=1440"
 FNG = "https://api.alternative.me/fng/?limit=0&format=json"
 FRED = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={}"
+FRED_API = ("https://api.stlouisfed.org/fred/series/observations?series_id={}&api_key={}"
+            "&file_type=json&observation_start=2002-01-01")
 FRED_SERIES = {
     "WALCL": "Fed total assets ($m, weekly)",
     "RRPONTSYD": "Overnight reverse repo ($bn, daily)",
@@ -180,17 +183,26 @@ def main():
         status["fear_greed"] = {"ok": False, "error": str(e)[:200]}
 
     macro = []
+    key = os.environ.get("FRED_API_KEY", "").strip()
     for sid in FRED_SERIES:
         try:
-            s = pd.read_csv(io.StringIO(get(FRED.format(sid), headers=FRED_HEADERS, timeout=40).text),
-                            na_values=".")
+            if key:  # official API: reliable from cloud servers, free key
+                obs = get(FRED_API.format(sid, key), timeout=30).json()["observations"]
+                s = pd.DataFrame(obs)[["date", "value"]]
+                s["value"] = pd.to_numeric(s["value"], errors="coerce")
+            else:    # keyless download page: often stalls from cloud servers, so one short try
+                s = pd.read_csv(io.StringIO(get(FRED.format(sid), headers=FRED_HEADERS, tries=1,
+                                                timeout=15).text), na_values=".")
             s.columns = ["date", sid]
             s["date"] = pd.to_datetime(s["date"])
             macro.append(s.set_index("date")[sid])
             status[f"fred_{sid}"] = {"ok": True, "last_date": str(s["date"].max().date())}
         except Exception as e:  # noqa: BLE001
-            status[f"fred_{sid}"] = {"ok": False, "error": str(e)[:200]}
-        time.sleep(0.5)
+            msg = str(e).replace(key, "***") if key else str(e)
+            status[f"fred_{sid}"] = {"ok": False, "error": msg[:200]}
+            if not key:
+                break  # keyless route is down; skip the rest rather than wait
+        time.sleep(0.6)
     if macro:
         old = DATA / "macro.csv"
         m = pd.concat(macro, axis=1).sort_index()

@@ -502,8 +502,12 @@ def build():
     if onchain_last is not None and (last - onchain_last).days > 7:
         notes.append(f"On-chain data (MVRV, realised price) ends {onchain_last:%d %b %Y}; "
                      "Coin Metrics has not published newer values.")
+    fred_fail = [k for k, v in status.items() if k.startswith("fred_") and isinstance(v, dict) and not v.get("ok")]
+    if fred_fail:
+        notes.append("Macro data (FRED) did not update; liquidity charts may be missing or old. "
+                     "Add the free FRED key described in the README.")
     for k, v in status.items():
-        if isinstance(v, dict) and v.get("ok") is False:
+        if not k.startswith("fred_") and isinstance(v, dict) and v.get("ok") is False:
             notes.append(f"Source failed on last update: {k}.")
         if isinstance(v, dict) and v.get("metrics_missing"):
             notes.append("Coin Metrics no longer serves: " + ", ".join(v["metrics_missing"]) + ".")
