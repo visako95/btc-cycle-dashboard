@@ -67,11 +67,71 @@
     "calls_today": 12,
     "last_date": "2026-12-06"
   },
+  "gold_paxg": {
+    "ok": true,
+    "first": "2019-10-30",
+    "last_date": "2026-12-05"
+  },
+  "stablecoins_defillama": {
+    "ok": true,
+    "first": "2017-11-29",
+    "last_date": "2026-12-06"
+  },
+  "dvol_deribit": {
+    "ok": true,
+    "first": "2021-03-24",
+    "last_date": "2026-12-06"
+  },
+  "coinalyze": {
+    "ok": true,
+    "symbols": [
+      "BTCUSDT_PERP.A",
+      "BTCUSDC_PERP.A",
+      "BTCUSDT.6",
+      "BTCPERP.6",
+      "BTCUSDT_PERP.3",
+      "BTCUSD_PERP.3",
+      "BTC-PERPETUAL.2",
+      "BTC_USDC-PERPETUAL.2"
+    ],
+    "endpoints": {
+      "open-interest-history": {
+        "symbols": 8,
+        "fields": [
+          "o",
+          "h",
+          "l",
+          "c"
+        ],
+        "first": "2022-10-27"
+      },
+      "funding-rate-history": {
+        "symbols": 8,
+        "fields": [
+          "o",
+          "h",
+          "l",
+          "c"
+        ],
+        "first": "2020-01-21"
+      },
+      "liquidation-history": {
+        "symbols": 8,
+        "fields": [
+          "l",
+          "s"
+        ],
+        "first": "2020-03-05"
+      }
+    },
+    "first": "2020-01-21",
+    "last_date": "2026-12-06"
+  },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 1h ago (credit guard)",
+    "skipped": "fetched 2h ago (credit guard)",
     "last_date": "2026-12-05",
     "rows": 30
   },
-  "fetched_utc": "2026-12-06 15:31"
+  "fetched_utc": "2026-12-06 16:11"
 }
