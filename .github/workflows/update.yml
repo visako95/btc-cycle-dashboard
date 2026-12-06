@@ -25,10 +25,18 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Restore licensed data cache (kept out of the public repo)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
+        with:
+          path: cache
+          key: thirdparty-${{ github.run_id }}
+          restore-keys: thirdparty-
       - name: Fetch data
         run: python scripts/fetch_data.py
         env:
-          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}   # optional, free; see README
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}          # free; see README
+          BGEOMETRICS_KEY: ${{ secrets.BGEOMETRICS_KEY }}    # free tier
+          COINGLASS_KEY: ${{ secrets.COINGLASS_KEY }}        # one-off access check only
       - name: Build dashboard
         run: python scripts/build_site.py
       - name: Save data to the repo

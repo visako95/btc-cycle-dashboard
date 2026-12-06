@@ -21,7 +21,11 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-DATA = Path(__file__).resolve().parent.parent / "data"
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+# Licensed third-party data is kept in cache/ (restored between runs by GitHub's
+# cache, never committed to the public repo).
+CACHE = ROOT / "cache"
 HEADERS = {"User-Agent": "btc-cycle-dashboard/1.0 (personal, non-commercial)"}
 TIMEOUT = 60
 
@@ -45,6 +49,20 @@ FRED_SERIES = {
     "DTWEXBGS": "Broad US dollar index",
     "M2SL": "M2 money supply ($bn, monthly)",
 }
+
+# BGeometrics free tier: 8 requests/hour and 15/day per key. Six calls, at most
+# once every 20 hours, keeps manual re-runs well inside that.
+BGEO = "https://bitcoin-data.com/v1/{}"
+BGEO_METRICS = {
+    "supply-profit": "supply_profit",
+    "nupl": "nupl",
+    "sth-realized-price": "sth_realized_price",
+    "lth-realized-price": "lth_realized_price",
+    "bitcoin-dominance": "btc_dominance",
+    "stablecoin-supply": "stablecoin_supply",
+}
+BGEO_MIN_HOURS = 20
+COINGLASS = "https://open-api-v4.coinglass.com/api/futures/supported-coins"
 
 status = {}
 
@@ -148,8 +166,77 @@ def fetch_kraken():
     return k[k.index < today]  # drop today's unfinished candle
 
 
+def clean(msg, *secrets):
+    msg = str(msg)
+    for sec in secrets:
+        if sec:
+            msg = msg.replace(sec, "***")
+    return msg[:200]
+
+
+def fetch_bgeometrics():
+    key = os.environ.get("BGEOMETRICS_KEY", "").strip()
+    out, meta_f = CACHE / "bgeometrics.csv", CACHE / "bgeometrics_meta.json"
+    meta = json.loads(meta_f.read_text()) if meta_f.exists() else {}
+    now = datetime.now(timezone.utc)
+    if out.exists() and meta.get("fetched_utc"):
+        age_h = (now - datetime.fromisoformat(meta["fetched_utc"])).total_seconds() / 3600
+        if age_h < BGEO_MIN_HOURS:
+            status["bgeometrics"] = {"ok": True, "skipped": f"fetched {age_h:.0f}h ago (rate limit guard)"}
+            return
+    old = pd.read_csv(out, index_col="date", parse_dates=True) if out.exists() else pd.DataFrame()
+    cols, done, failed, calls = [], [], [], 0
+    for ep, col in BGEO_METRICS.items():
+        try:
+            calls += 1
+            r = requests.get(BGEO.format(ep), params={"token": key} if key else None,
+                             headers=HEADERS, timeout=40)
+            if r.status_code == 429:
+                failed.append(f"{ep} (429 limit reached; stopped)")
+                break
+            r.raise_for_status()
+            rows = r.json()
+            df = pd.DataFrame(rows)
+            val = next(c for c in df.columns if c not in ("d", "unixTs", "date", "time"))
+            ser = pd.Series(pd.to_numeric(df[val], errors="coerce").values,
+                            index=pd.to_datetime(df["d"]), name=col)
+            cols.append(ser[~ser.index.duplicated(keep="last")])
+            done.append(ep)
+        except Exception as e:  # noqa: BLE001
+            failed.append(f"{ep}: {clean(e, key)}")
+        time.sleep(2)
+    if cols:
+        new = pd.concat(cols, axis=1).sort_index()
+        merged = new.combine_first(old) if not old.empty else new
+        merged.index.name = "date"
+        merged.to_csv(out)
+        meta_f.write_text(json.dumps({"fetched_utc": now.isoformat(), "calls": calls}))
+    status["bgeometrics"] = {"ok": bool(done), "metrics_ok": done, "metrics_failed": failed,
+                             "calls_made": calls,
+                             "last_date": str(pd.concat(cols, axis=1).index.max().date()) if cols else None}
+
+
+def probe_coinglass():
+    """One-off check of what the CoinGlass key can access (no plan = no data)."""
+    key = os.environ.get("COINGLASS_KEY", "").strip()
+    probe_f = CACHE / "coinglass_probe.json"
+    if not key or probe_f.exists():
+        return
+    try:
+        r = requests.get(COINGLASS, headers={**HEADERS, "CG-API-KEY": key, "accept": "application/json"},
+                         timeout=30)
+        body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        res = {"http": r.status_code, "code": body.get("code"), "msg": clean(body.get("msg", ""), key),
+               "has_data": bool(body.get("data"))}
+    except Exception as e:  # noqa: BLE001
+        res = {"error": clean(e, key)}
+    probe_f.write_text(json.dumps(res))
+    status["coinglass_probe"] = res
+
+
 def main():
     DATA.mkdir(exist_ok=True)
+    CACHE.mkdir(exist_ok=True)
 
     btc = fetch_coinmetrics()
     try:
@@ -210,6 +297,12 @@ def main():
             m = m.combine_first(pd.read_csv(old, index_col="date", parse_dates=True))
         m.index.name = "date"
         m.to_csv(DATA / "macro.csv")
+
+    try:
+        fetch_bgeometrics()
+    except Exception as e:  # noqa: BLE001
+        status["bgeometrics"] = {"ok": False, "error": clean(e, os.environ.get("BGEOMETRICS_KEY", ""))}
+    probe_coinglass()
 
     status["fetched_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     (DATA / "fetch_status.json").write_text(json.dumps(status, indent=2))

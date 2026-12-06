@@ -14,7 +14,7 @@ from cycle_dates import (BOTTOMS, GENESIS, HALVINGS, MIDTERM_YEARS, NEXT_HALVING
                          PEAKS, SEPT_MIDTERM_HIKES)
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA, SITE = ROOT / "data", ROOT / "site"
+DATA, SITE, CACHE = ROOT / "data", ROOT / "site", ROOT / "cache"
 PLOTLY_JS = "https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"  # matches plotly==5.24.1
 
 # Dark theme, colour-blind-checked categorical order (blue, orange, aqua, yellow, magenta).
@@ -41,7 +41,10 @@ def load():
     status = {}
     if (DATA / "fetch_status.json").exists():
         status = json.loads((DATA / "fetch_status.json").read_text())
-    return btc, fng, macro, status
+    bg = None
+    if (CACHE / "bgeometrics.csv").exists():
+        bg = pd.read_csv(CACHE / "bgeometrics.csv", index_col="date", parse_dates=True).sort_index()
+    return btc, fng, macro, status, bg
 
 
 def at(s, date):
@@ -159,7 +162,8 @@ def style(fig, height=360, log=False, ytitle=None, dates=True, yfmt=None):
         fig.update_yaxes(title_text=ytitle)
     if yfmt:
         fig.update_yaxes(tickformat=yfmt)
-    if dates:
+    if dates:  # legend moves under the chart so it never collides with the 1Y/4Y/All buttons
+        fig.update_layout(legend=dict(y=-0.1, yanchor="top"), margin=dict(b=56))
         fig.update_layout(xaxis=dict(rangeselector=dict(
             buttons=[dict(count=1, label="1Y", step="year", stepmode="backward"),
                      dict(count=4, label="4Y", step="year", stepmode="backward"),
@@ -224,7 +228,7 @@ def usd(x):
 
 
 def build():
-    btc, fng, macro, status = load()
+    btc, fng, macro, status, bg = load()
     ind = compute(btc)
     p, last = ind["price"], ind["last"]
     reg = ind["reg"]
@@ -447,6 +451,96 @@ def build():
                 "well above the 52-week average.", fig,
                 f"Last week ${vw['vol'].iloc[-1] / 1e9:,.0f}bn vs average ${vw['avg52'].iloc[-1] / 1e9:,.0f}bn.")
 
+    # --- 9b. Holder profitability and cohorts (BGeometrics) ---
+    if bg is not None and not bg.empty:
+        def last_of(col):
+            s_ = bg[col].dropna() if col in bg else pd.Series(dtype=float)
+            return (s_.index[-1], float(s_.iloc[-1])) if not s_.empty else (None, None)
+
+        if "supply_profit" in bg:
+            sp = bg["supply_profit"].dropna()
+            if sp.median() > 100:  # reported in BTC: convert to % of supply
+                sply = btc["SplyCur"].reindex(sp.index).ffill()
+                sp = (sp / sply * 100).dropna()
+            fig = go.Figure()
+            fig.add_trace(line(sp.index, sp, "Supply in profit", GREEN, hover="%{y:.1f}%"))
+            style(fig, ytitle="% of supply")
+            fig.update_yaxes(range=[0, 100])
+            hline(fig, 50, "50%")
+            section("supplyprofit", "Supply in profit",
+                    "Share of all coins whose price when they last moved is below today's price. Cycle lows have "
+                    "come after this fell below 50% (more coins in loss than in profit). Data: BGeometrics.",
+                    fig, f"{sp.iloc[-1]:.1f}% on {sp.index[-1]:%d %b %Y}.")
+            tiles.append(("Supply in profit", f"{sp.iloc[-1]:.0f}%", f"as of {sp.index[-1]:%d %b}"))
+
+        if "nupl" in bg:
+            nu = bg["nupl"].dropna()
+            fig = go.Figure()
+            fig.add_trace(line(nu.index, nu, "NUPL", MAGENTA, hover="%{y:.2f}"))
+            style(fig, ytitle="NUPL")
+            for y_, t_ in ((0, "0 capitulation"), (0.25, "0.25"), (0.5, "0.5"), (0.75, "0.75 euphoria")):
+                hline(fig, y_, t_)
+            section("nupl", "Net unrealised profit/loss (NUPL)",
+                    "Unrealised profit minus loss as a share of market value. Below 0 the market as a whole is "
+                    "under water, which has marked cycle lows. Data: BGeometrics.",
+                    fig, f"{nu.iloc[-1]:.2f} on {nu.index[-1]:%d %b %Y}.")
+            tiles.append(("NUPL", f"{nu.iloc[-1]:.2f}", f"as of {nu.index[-1]:%d %b}"))
+
+        if {"sth_realized_price", "lth_realized_price"} & set(bg.columns):
+            start = bg.index.min()
+            fig = go.Figure()
+            if "lth_realized_price" in bg:
+                lt = bg["lth_realized_price"].dropna()
+                fig.add_trace(line(lt.index, lt, "Long-term holder cost", AQUA, 1.6))
+            if "realised" in ind:
+                rp = ind["realised"][start:]
+                fig.add_trace(line(rp.index, rp, "Realised price (all)", ORANGE, 1.6))
+            if "sth_realized_price" in bg:
+                st_ = bg["sth_realized_price"].dropna()
+                fig.add_trace(line(st_.index, st_, "Short-term holder cost", YELLOW, 1.6))
+            pp = p[start:]
+            fig.add_trace(line(pp.index, pp, "Price", BLUE, 2))
+            style(fig, log=True, ytitle="USD")
+            d_, sth = last_of("sth_realized_price")
+            _, lth = last_of("lth_realized_price")
+            section("holders", "Holder cost bases",
+                    "Average purchase price of short-term holders (coins moved in the last ~155 days), long-term "
+                    "holders and all coins. Bear markets often bottom near or below the long-term holder line. "
+                    "Data: BGeometrics, Coin Metrics.", fig,
+                    (f"Short-term holder cost {usd(sth)}" if sth else "")
+                    + (f", long-term holder cost {usd(lth)}" if lth else "")
+                    + (f" ({d_:%d %b %Y})." if d_ is not None else "."))
+            if sth:
+                tiles.append(("Short-term holder cost", usd(sth), f"as of {d_:%d %b}"))
+
+        if "btc_dominance" in bg:
+            dom = bg["btc_dominance"].dropna()
+            if dom.median() < 1:
+                dom = dom * 100
+            stab = None
+            if "stablecoin_supply" in bg:
+                mc = btc["CapMrktCurUSD"].reindex(dom.index).ffill()
+                total = mc / (dom / 100)
+                stab = (bg["stablecoin_supply"].reindex(dom.index) / total * 100).dropna()
+            fig = two_rows((0.5, 0.5)) if stab is not None and not stab.empty else go.Figure()
+            if stab is not None and not stab.empty:
+                fig.add_trace(line(dom.index, dom, "BTC dominance", ORANGE, hover="%{y:.1f}%"), row=1, col=1)
+                fig.add_trace(line(stab.index, stab, "Stablecoin dominance", AQUA, hover="%{y:.1f}%"), row=2, col=1)
+                style(fig, height=440)
+                fig.update_yaxes(ticksuffix="%")
+                now_txt = (f"BTC dominance {dom.iloc[-1]:.1f}%, stablecoin dominance {stab.iloc[-1]:.1f}% "
+                           f"({dom.index[-1]:%d %b %Y}).")
+                tiles.append(("Stablecoin dominance", f"{stab.iloc[-1]:.1f}%", f"as of {stab.index[-1]:%d %b}"))
+            else:
+                fig.add_trace(line(dom.index, dom, "BTC dominance", ORANGE, hover="%{y:.1f}%"))
+                style(fig, ytitle="%")
+                now_txt = f"BTC dominance {dom.iloc[-1]:.1f}% ({dom.index[-1]:%d %b %Y})."
+            tiles.append(("BTC dominance", f"{dom.iloc[-1]:.1f}%", f"as of {dom.index[-1]:%d %b}"))
+            section("dominance", "Dominance",
+                    "BTC's share of total crypto market value, and stablecoins' share (stablecoin supply divided by "
+                    "total crypto market value). Rising stablecoin dominance means money waiting on the sidelines; "
+                    "it peaks near market lows. Data: BGeometrics, Coin Metrics.", fig, now_txt)
+
     # --- 10. Fear and greed ---
     if fng is not None and not fng.empty:
         f = fng["value"].astype(float)
@@ -545,7 +639,9 @@ def render(tiles, sections, notes, now, last):
                    ("realised", "Realised"), ("mvrvz", "MVRV Z"), ("puell", "Puell"), ("peakroi", "From peak"),
                    ("bottomroi", "From low"), ("halvingroi", "Halving"), ("midterm", "Midterm"),
                    ("hike", "Rate hike"), ("roi1y", "1Y ROI"), ("drawdown", "Drawdown"), ("volume", "Volume"),
-                   ("fng", "Fear & Greed"), ("liquidity", "Liquidity"), ("refs", "Links")))
+                   ("supplyprofit", "In profit"), ("nupl", "NUPL"), ("holders", "Holder cost"),
+                   ("dominance", "Dominance"), ("fng", "Fear & Greed"), ("liquidity", "Liquidity"),
+                   ("refs", "Links")))
     refs = "".join(f'<li><a href="{u}" rel="noopener">{n}</a>{" - " + d if d else ""}</li>' for n, u, d in REFERENCES)
     return f"""<!DOCTYPE html>
 <html lang="en-GB"><head><meta charset="utf-8">
@@ -584,6 +680,7 @@ footer {{ color:{TEXT2}; font-size:12px; border-top:1px solid #2a2a2a; margin-to
 <section id="refs"><h2>Cross-check elsewhere</h2><p class="how">Free sites with charts this dashboard does not have. Links only; no data is copied from them.</p><ul>{refs}</ul></section>
 <footer>Data: <a href="https://coinmetrics.io/">Coin Metrics</a> Community Network Data (CC BY-NC 4.0), with Kraken public prices for days not yet published;
 Fear &amp; Greed Index: <a href="https://alternative.me/crypto/fear-and-greed-index/">alternative.me</a>;
+supply in profit, NUPL, holder cost bases, dominance and stablecoin supply: <a href="https://bgeometrics.com/">BGeometrics</a> (free tier; recent days can lag about a week);
 macro: <a href="https://fred.stlouisfed.org/">FRED, Federal Reserve Bank of St. Louis</a>.
 Risk score, regression lines and liquidity gauge are this dashboard's own formulas.</footer>
 </main></body></html>"""
