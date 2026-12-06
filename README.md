@@ -10,6 +10,13 @@ A personal Bitcoin cycle dashboard built from free data only. It updates itself 
 - ROI from each cycle peak, cycle low and halving; midterm-year year-to-date ROI; ROI after September midterm rate hikes; running 1-year ROI; drawdown
 - Weekly spot volume, Crypto Fear & Greed Index, US net liquidity and a liquidity tightness gauge
 
+## Plan and alerts
+The Plan section turns the cycle rules into dated steps: re-entry now, selling at the next top
+(25% + 25% + 50% between about 365 and 600 days after the next halving), and buying back after it.
+Each step fires on its trigger or on its latest date, whichever comes first. `scripts/alerts.py`
+opens a GitHub issue for every step that fires, 14 days before each deadline, and when the score
+changes zone; GitHub emails the repository owner about each new issue.
+
 ## How it works
 1. Every day at 06:17 UTC, GitHub Actions runs `scripts/fetch_data.py`, which downloads the data into `data/`.
 2. `scripts/build_site.py` calculates the indicators and writes one web page.

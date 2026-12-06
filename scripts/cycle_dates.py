@@ -12,7 +12,9 @@ PEAKS = ["2011-06-08", "2013-12-04", "2017-12-16", "2021-11-08", "2025-10-06"]
 BOTTOMS = ["2011-11-18", "2015-01-14", "2018-12-15", "2022-11-21"]
 
 HALVINGS = ["2012-11-28", "2016-07-09", "2020-05-11", "2024-04-20"]
-NEXT_HALVING_EST = "2028-04-15"  # block 1,050,000; estimate, moves with hash rate
+NEXT_HALVING_EST = "2028-04-15"  # fallback only; the dashboard estimates it from block height
+NEXT_HALVING_HEIGHT = 1_050_000
+HEIGHT_BEFORE_DATA = 68_784  # blocks mined up to 17 Jul 2010, where the daily data starts
 
 MIDTERM_YEARS = [2014, 2018, 2022, 2026]
 

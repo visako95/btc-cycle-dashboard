@@ -33,7 +33,7 @@ CM_API = "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
 CM_SEED = "https://raw.githubusercontent.com/coinmetrics/data/master/csv/btc.csv"
 CM_METRICS = [
     "PriceUSD", "CapMrktCurUSD", "CapMVRVCur", "SplyCur",
-    "IssTotUSD", "volume_reported_spot_usd_1d",
+    "IssTotUSD", "volume_reported_spot_usd_1d", "BlkCnt",
 ]
 KRAKEN = "https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=1440"
 FNG = "https://api.alternative.me/fng/?limit=0&format=json"
@@ -252,6 +252,12 @@ def main():
         btc = btc.reindex(btc.index.union(kr.index))
         fill = btc["PriceUSD"].isna() & btc.index.isin(kr.index)
         btc.loc[fill, "PriceUSD"] = kr[btc.index[fill]].values
+        # Cross-check: Coin Metrics vs Kraken closes over the last 30 shared days.
+        both = pd.concat([btc["PriceUSD"], kr.rename("kr")], axis=1).dropna().iloc[-31:-1]
+        if len(both):
+            diff = (both["PriceUSD"] / both["kr"] - 1).abs()
+            status["price_check"] = {"days": int(len(both)), "max_diff_pct": round(float(diff.max() * 100), 2),
+                                     "worst_day": str(diff.idxmax().date())}
         status["kraken"] = {"ok": True, "days_filled": int(fill.sum()),
                             "coinmetrics_price_last": str(before.date()) if before is not None else None}
     except Exception as e:  # noqa: BLE001
