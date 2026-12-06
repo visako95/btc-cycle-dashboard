@@ -1295,7 +1295,20 @@ monthly amounts; never average down with borrowed money.</td></tr>
     r30 = p / p.shift(30) - 1
     tops = [pd.Timestamp(x) for x in PEAKS[1:]]
     f30 = fng["value"].astype(float).rolling(30).mean() if fng is not None and not fng.empty else None
+    avg20_now = float(p.iloc[-1] / ex.iloc[-1])
+    net_past = [(pd.Timestamp(pk).year, near_miss_net(ind, h)["armed"]) for h, pk in zip(HALVINGS, PEAKS[1:])]
+    win_open = nh + pd.Timedelta(days=SELL_W0)
+    net_now = (f'FIRED<br><span class="dim">{nm_next["fire"]:%d %b %Y}: sell the rest</span>' if nm_next["fire"] is not None else
+               f'SET: sell below {usd(nm_next["stop"])}<br><span class="dim">since {nm_next["armed_on"]:%d %b %Y}</span>'
+               if nm_next["armed"] else
+               f'Not set<br><span class="dim">window opens {win_open:%b %Y}</span>' if last < win_open else "Not set")
     brow = [("Price vs 20-week average", f"{ex.iloc[-1]:.2f}x", ", ".join(f"{at(ind['ext20w'], t):.1f}x" for t in tops)),
+            ('Sell levels today: 2.2x / 2.5x / 3.1x<br><span class="dim">move with the 20-week average</span>',
+             " / ".join(f"${x * avg20_now / 1000:,.0f}k" for x in (NET_ARM, BUBBLE_1, BUBBLE_2))
+             + f'<br><span class="dim">{NET_ARM * avg20_now / p.iloc[-1] - 1:+.0%} to 2.2x</span>',
+             "window highs: " + ", ".join(f"{x:.1f}x" for x in cycle_windows(ind)["ext_max"])),
+            ('Near-miss net<br><span class="dim">2.2x, then a 20% drop</span>', net_now,
+             "set in " + (", ".join(str(y) for y, s in net_past if s) or "none")),
             ("Price change over 30 days", f"{r30.iloc[-1]:+.0%}", ", ".join(f"{at(r30, t):+.0%}" for t in tops)),
             ("Mayer multiple", f"{ind['mayer'].iloc[-1]:.2f}", ", ".join(f"{at(ind['mayer'], t):.1f}" for t in tops))]
     if f30 is not None:
@@ -1884,6 +1897,7 @@ table.timing td:last-child {{ white-space:normal; }}
 .seg button.on {{ background:#13304f; color:#8cc4ff; }}
 .seg button:disabled {{ opacity:0.4; }}
 table.xt td.sell {{ color:#7fe08f; }}
+#blowoff td:first-child {{ min-width:130px; }}
 .xt-helper .seg {{ margin-bottom:4px; }}
 .xt-helper .dim {{ max-width:620px; }}
 .xt-link {{ background:none; border:0; color:#6aabf1; padding:0; font-size:12px; text-decoration:underline; }}
