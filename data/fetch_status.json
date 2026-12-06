@@ -7,10 +7,16 @@
       "CapMVRVCur",
       "SplyCur",
       "IssTotUSD",
-      "volume_reported_spot_usd_1d"
+      "volume_reported_spot_usd_1d",
+      "BlkCnt"
     ],
     "metrics_missing": [],
     "last_date": "2026-12-05"
+  },
+  "price_check": {
+    "days": 30,
+    "max_diff_pct": 0.58,
+    "worst_day": "2026-12-04"
   },
   "kraken": {
     "ok": true,
@@ -59,5 +65,5 @@
     "ok": true,
     "skipped": "fetched 1h ago (rate limit guard)"
   },
-  "fetched_utc": "2026-12-06 13:04"
+  "fetched_utc": "2026-12-06 13:25"
 }
