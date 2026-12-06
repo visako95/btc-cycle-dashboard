@@ -15,7 +15,7 @@ from cycle_dates import (BOTTOMS, GENESIS, HALVINGS, MIDTERM_YEARS, NEXT_HALVING
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA, SITE = ROOT / "data", ROOT / "site"
-PLOTLY_JS = "https://cdn.plot.ly/plotly-2.35.2.min.js"  # matches plotly==5.24.1
+PLOTLY_JS = "https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"  # matches plotly==5.24.1
 
 # Dark theme, colour-blind-checked categorical order (blue, orange, aqua, yellow, magenta).
 SURF, TEXT, TEXT2, GRID, NEUTRAL = "#191919", "#efefef", "#9c9c9c", "#2c2c2c", "#8a8a8a"
