@@ -65,6 +65,18 @@ BGEO_METRICS = {
 }
 BGEO_MIN_HOURS = 20
 COINGLASS = "https://open-api-v4.coinglass.com/api/futures/supported-coins"
+# CryptoQuant free (Basic) plan: market data only, daily, 30 days of history, 10 calls/min, 10,000 credits/month,
+# personal licence. Data stays in the Actions cache (not the public repo); history builds up day by day.
+CQ = "https://api.cryptoquant.com/v1/btc/market-data/{}"
+CQ_ENDPOINTS = {  # endpoint: (prefix for columns, extra query parameters)
+    "funding-rates": ("cq_funding", {"exchange": "all_exchange"}),
+    "open-interest": ("cq_oi", {"exchange": "all_exchange"}),
+    "coinbase-premium-index": ("cq_cbprem", {}),
+    "liquidations": ("cq_liq", {"exchange": "all_exchange"}),
+    "taker-buy-sell-stats": ("cq_taker", {"exchange": "all_exchange"}),
+}
+CQ_MIN_HOURS = 20   # at most one full fetch a day, however often the workflow runs
+CQ_PAUSE = 7        # seconds between calls: stays under 10 calls a minute
 
 status = {}
 
@@ -223,6 +235,56 @@ def fetch_bgeometrics():
                              "last_date": str(pd.concat(cols, axis=1).index.max().date()) if cols else None}
 
 
+def fetch_cryptoquant():
+    key = os.environ.get("CRYPTOQUANT_KEY", "").strip()
+    if not key:
+        status["cryptoquant"] = {"ok": False, "error": "no key (repository secret CRYPTOQUANT_KEY not found)"}
+        return
+    out, meta_f = CACHE / "cryptoquant.csv", CACHE / "cryptoquant_meta.json"
+    meta = json.loads(meta_f.read_text()) if meta_f.exists() else {}
+    now = datetime.now(timezone.utc)
+    old = pd.read_csv(out, index_col="date", parse_dates=True) if out.exists() else pd.DataFrame()
+    if not old.empty and meta.get("fetched_utc"):
+        age_h = (now - datetime.fromisoformat(meta["fetched_utc"])).total_seconds() / 3600
+        if age_h < CQ_MIN_HOURS:
+            status["cryptoquant"] = {"ok": True, "skipped": f"fetched {age_h:.0f}h ago (credit guard)",
+                                     "last_date": str(old.index.max().date()), "rows": int(len(old))}
+            return
+    limit = 7 if len(old) >= 20 else 30  # first run backfills the 30 days the free plan allows
+    frames, report, calls = [], {}, 0
+    for ep, (pre, extra) in CQ_ENDPOINTS.items():
+        try:
+            calls += 1
+            r = requests.get(CQ.format(ep), params={"window": "day", "limit": limit, **extra},
+                             headers={**HEADERS, "Authorization": f"Bearer {key}"}, timeout=40)
+            if r.status_code in (401, 402, 403, 429):
+                report[ep] = f"HTTP {r.status_code} ({clean(r.text[:120], key)}); stopped"
+                break
+            r.raise_for_status()
+            rows = (r.json().get("result") or {}).get("data") or []
+            df = pd.DataFrame(rows)
+            dcol = next((c for c in ("date", "datetime", "time") if c in df.columns), None)
+            if df.empty or dcol is None:
+                report[ep] = f"no rows (fields: {list(df.columns)[:8]})"
+                continue
+            df.index = pd.to_datetime(df.pop(dcol)).dt.tz_localize(None).dt.normalize()
+            num = df.apply(pd.to_numeric, errors="coerce").dropna(axis=1, how="all")
+            num.columns = [f"{pre}_{c}" for c in num.columns]
+            frames.append(num[~num.index.duplicated(keep="last")])
+            report[ep] = {"rows": int(len(num)), "fields": list(num.columns)}
+        except Exception as e:  # noqa: BLE001
+            report[ep] = clean(e, key)
+        time.sleep(CQ_PAUSE)
+    if frames:
+        new = pd.concat(frames, axis=1).sort_index()
+        merged = new.combine_first(old) if not old.empty else new
+        merged.index.name = "date"
+        merged.to_csv(out)
+        meta_f.write_text(json.dumps({"fetched_utc": now.isoformat(), "calls": calls}))
+    status["cryptoquant"] = {"ok": bool(frames), "calls_made": calls, "limit_per_call": limit, "endpoints": report,
+                             "last_date": str(pd.concat(frames, axis=1).index.max().date()) if frames else None}
+
+
 def probe_coinglass():
     """One-off check of what the CoinGlass key can access (no plan = no data)."""
     key = os.environ.get("COINGLASS_KEY", "").strip()
@@ -324,6 +386,10 @@ def main():
     except Exception as e:  # noqa: BLE001
         status["bgeometrics"] = {"ok": False, "error": clean(e, os.environ.get("BGEOMETRICS_KEY", ""))}
     probe_coinglass()
+    try:
+        fetch_cryptoquant()
+    except Exception as e:  # noqa: BLE001
+        status["cryptoquant"] = {"ok": False, "error": clean(e, os.environ.get("CRYPTOQUANT_KEY", ""))}
 
     status["fetched_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     (DATA / "fetch_status.json").write_text(json.dumps(status, indent=2))

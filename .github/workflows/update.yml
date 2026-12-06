@@ -37,7 +37,8 @@ jobs:
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}          # free; see README
           BGEOMETRICS_KEY: ${{ secrets.BGEOMETRICS_KEY }}    # free tier
-          COINGLASS_KEY: ${{ secrets.COINGLASS_KEY }}        # one-off access check only
+          # free Basic plan; whichever name the secret was saved under
+          CRYPTOQUANT_KEY: ${{ secrets.CRYPTOQUANT_KEY || secrets.CRYPTOQUANT_API_KEY || secrets.CRYPTOQUANT || secrets.CRYPTOQUANT_API || secrets.CQ_KEY || secrets.CQ_API_KEY || secrets.CRYPTOQUANT_TOKEN }}
       - name: Build dashboard
         run: python scripts/build_site.py
       - name: Save data to the repo
