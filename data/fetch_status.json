@@ -51,5 +51,25 @@
     "ok": true,
     "last_date": "2026-10-01"
   },
-  "fetched_utc": "2026-12-06 11:53"
+  "bgeometrics": {
+    "ok": true,
+    "metrics_ok": [
+      "supply-profit",
+      "nupl",
+      "sth-realized-price",
+      "lth-realized-price",
+      "bitcoin-dominance",
+      "stablecoin-supply"
+    ],
+    "metrics_failed": [],
+    "calls_made": 6,
+    "last_date": "2026-12-06"
+  },
+  "coinglass_probe": {
+    "http": 200,
+    "code": "400",
+    "msg": "Invalid API key provided",
+    "has_data": false
+  },
+  "fetched_utc": "2026-12-06 12:01"
 }
