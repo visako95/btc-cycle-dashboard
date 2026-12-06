@@ -870,10 +870,13 @@ def build():
         fz = (cz["cz_funding"].combine_first(cz["cz_funding_mean"]) if "cz_funding_mean" in cz else cz["cz_funding"]).dropna()
         if fz.abs().median() > 0.002:  # Coinalyze reports percent; keep fractions per 8 hours
             fz = fz / 100
-        lev = dict(funding=fz, oi=cz["cz_oi_usd"].dropna() if "cz_oi_usd" in cz else None,
+        oi_all = bg["oi_futures"].dropna() if bg is not None and "oi_futures" in bg else None  # all exchanges
+        lev = dict(funding=fz, oi=oi_all if oi_all is not None and len(oi_all) > 60 else
+                   (cz["cz_oi_usd"].dropna() if "cz_oi_usd" in cz else None),
                    liq_long=cz["cz_liq_long"].dropna() if "cz_liq_long" in cz else None,
                    liq_short=cz["cz_liq_short"].dropna() if "cz_liq_short" in cz else None,
-                   src='<a href="https://coinalyze.net/">Coinalyze</a> (main exchanges summed)')
+                   src='<a href="https://coinalyze.net/">Coinalyze</a> (funding and liquidations, main exchanges)'
+                    + (', BGeometrics (open interest, all exchanges)' if oi_all is not None and len(oi_all) > 60 else ''))
     elif bg is not None and "funding_rate" in bg:
         lev = dict(funding=bg["funding_rate"].dropna(), oi=bg["oi_futures"].dropna() if "oi_futures" in bg else None,
                    liq_long=None, liq_short=None, src="BGeometrics (last 4 years)")
