@@ -1,2 +1,2 @@
-date,price,score,price_score,chain_score,zone
-2026-12-05,42835.44,0.049,0.042,0.057,low
+date,price,score,price_score,chain_score,zone,monitor_breaks,monitor_watch
+2026-12-05,42835.44,0.049,0.042,0.057,low,0.0,3.0
