@@ -65,5 +65,53 @@
     "ok": true,
     "skipped": "fetched 2h ago (rate limit guard)"
   },
-  "fetched_utc": "2026-12-06 13:56"
+  "cryptoquant": {
+    "ok": true,
+    "calls_made": 5,
+    "limit_per_call": 30,
+    "endpoints": {
+      "funding-rates": {
+        "rows": 30,
+        "fields": [
+          "cq_funding_funding_rates"
+        ]
+      },
+      "open-interest": {
+        "rows": 30,
+        "fields": [
+          "cq_oi_open_interest"
+        ]
+      },
+      "coinbase-premium-index": {
+        "rows": 30,
+        "fields": [
+          "cq_cbprem_coinbase_premium_gap",
+          "cq_cbprem_coinbase_premium_index",
+          "cq_cbprem_coinbase_premium_gap_usdt_adjusted",
+          "cq_cbprem_coinbase_premium_index_usdt_adjusted"
+        ]
+      },
+      "liquidations": {
+        "rows": 30,
+        "fields": [
+          "cq_liq_long_liquidations",
+          "cq_liq_short_liquidations",
+          "cq_liq_long_liquidations_usd",
+          "cq_liq_short_liquidations_usd"
+        ]
+      },
+      "taker-buy-sell-stats": {
+        "rows": 30,
+        "fields": [
+          "cq_taker_taker_buy_volume",
+          "cq_taker_taker_sell_volume",
+          "cq_taker_taker_buy_ratio",
+          "cq_taker_taker_sell_ratio",
+          "cq_taker_taker_buy_sell_ratio"
+        ]
+      }
+    },
+    "last_date": "2026-12-05"
+  },
+  "fetched_utc": "2026-12-06 14:27"
 }
