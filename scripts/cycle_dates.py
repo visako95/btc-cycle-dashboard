@@ -9,7 +9,7 @@ PEAKS = ["2011-06-08", "2013-12-04", "2017-12-16", "2021-11-08", "2025-10-06"]
 # Market cycle lows that followed each peak (2022: the final low on 21 Nov; the
 # 9 Nov FTX close was $20 lower). The current cycle's low is found automatically
 # (lowest close since the last peak) and shown as provisional.
-BOTTOMS = ["2011-11-18", "2015-01-14", "2018-12-15", "2022-11-21"]
+BOTTOMS = ["2011-11-18", "2015-01-14", "2018-12-15", "2022-11-09"]
 
 HALVINGS = ["2012-11-28", "2016-07-09", "2020-05-11", "2024-04-20"]
 NEXT_HALVING_EST = "2028-04-15"  # fallback only; the dashboard estimates it from block height

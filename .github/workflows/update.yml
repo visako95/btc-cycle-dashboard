@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write   # only to save the day's data files back to the repo
+      actions: write    # only to keep the daily schedule switched on (see last step)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
@@ -49,6 +50,12 @@ jobs:
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5
         with:
           path: site
+      - name: Keep the daily schedule switched on
+        # GitHub pauses schedules in public repos after 60 days without activity; the plan runs to 2031.
+        continue-on-error: true
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/update.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   deploy:
     needs: update

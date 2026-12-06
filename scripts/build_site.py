@@ -394,11 +394,30 @@ def plan_backtest(ind):
     return res
 
 
+def cycle_windows(ind):
+    """Timing of past turns (mature cycles for tops; 2013 was earlier, at day 371) and the windows they imply."""
+    d = lambda a, b: (pd.Timestamp(b) - pd.Timestamp(a)).days  # noqa: E731
+    top_d = [d(h, pk) for h, pk in zip(HALVINGS[1:], PEAKS[2:])]
+    lag = [d(pk, lo) for pk, lo in zip(PEAKS[1:], BOTTOMS[1:])]
+    low_d = [d(h, lo) for h, lo in zip(HALVINGS, BOTTOMS[1:])]
+    nh = ind["next_halving"]
+    t0, t1 = nh + pd.Timedelta(days=min(top_d)), nh + pd.Timedelta(days=max(top_d))
+    l0, l1 = t0 + pd.Timedelta(days=min(lag)), t1 + pd.Timedelta(days=max(lag))
+    ext = ind["ext20w"]
+    ext_max = [float(ext[pd.Timestamp(h) + pd.Timedelta(days=SELL_W0):pd.Timestamp(h) + pd.Timedelta(days=SELL_W1)].max())
+               for h in HALVINGS]
+    return dict(top_d=top_d, lag=lag, low_d=low_d, top=(t0, t1), low=(l0, l1), ext_max=ext_max)
+
+
 def plan_table(steps):
     rows = ""
     for st in steps:
         verb = "Sell" if st["side"] == "sell" else "Buy"
-        lvl = f'<br><span class="dim">today ≈ {usd(st["level"])}</span>' if st.get("level") and not st["fired"] else ""
+        lvl = ""
+        if st.get("level") and not st["fired"]:
+            later = st["opens"] > pd.Timestamp.today().normalize()
+            lvl = (f'<br><span class="dim">Level today ≈ {usd(st["level"])}; it moves '
+                   + (f'daily and only counts from {st["opens"]:%b %Y}</span>' if later else "daily</span>"))
         if st["fired"]:
             how = "trigger hit" if st["why"] == "trigger" else "date reached"
             stat = (f'<span class="chip {"top" if st["side"] == "sell" else "low"}">✓ {verb.upper()} TRIGGERED</span><br>'
@@ -418,14 +437,18 @@ def plan_fig(ind, cur_buy, nxt_sell, nxt_buy):
     p = ind["price"]
     avg20 = (p / ind["ext20w"]).dropna()
     start = pd.Timestamp(HALVINGS[-1]) - pd.Timedelta(days=120)
-    end = nxt_buy[-1]["latest"] + pd.Timedelta(days=60)
+    end = nxt_buy[-1]["latest"] + pd.Timedelta(days=330)
     fig = go.Figure()
     for x0, x1, col, lab in ((cur_buy[0]["opens"], cur_buy[-1]["latest"], "rgba(10,172,35,0.16)", "BUY"),
                              (nxt_sell[0]["opens"], nxt_sell[-1]["latest"], "rgba(235,98,99,0.18)", "SELL"),
                              (nxt_buy[0]["opens"], nxt_buy[-1]["latest"], "rgba(10,172,35,0.16)", "BUY")):
         fig.add_vrect(x0=x0, x1=x1, fillcolor=col, line_width=0, layer="below",
-                      annotation_text=f"<b>{lab}</b><br>{x0:%b %Y}<br>to {x1:%b %Y}", annotation_position="top left",
+                      annotation_text=(f"<b>{lab}</b><br>{x0:%b}–{x1:%b}<br>{x1:%Y}" if x0.year == x1.year
+                                       else f"<b>{lab}</b><br>{x0:%b %Y}–<br>{x1:%b %Y}"), annotation_position="top left",
                       annotation_font=dict(size=10, color="#7fe08f" if lab == "BUY" else "#ff9b9b"))
+    cw = cycle_windows(ind)
+    for (x0, x1), col in ((cw["top"], "rgba(235,98,99,0.38)"), (cw["low"], "rgba(10,172,35,0.34)")):
+        fig.add_vrect(x0=x0, x1=x1, fillcolor=col, line_width=0, layer="below")
     a = avg20[start:]
     fig.add_trace(line(a.index, a * BUBBLE_2, f"Sell level {BUBBLE_2}x 20W avg", RED, 1.1, "dot"))
     fig.add_trace(line(a.index, a * BUBBLE_1, f"Sell level {BUBBLE_1}x 20W avg", RED, 1.1, "dash"))
@@ -672,8 +695,8 @@ def build():
                f"their past-low levels; {n_top} at past-top levels.")
     tiles = [("Price", usd(p.iloc[-1]), f"close {last:%d %b %Y}"),
              ("From all-time high", f"{ind['drawdown'].iloc[-1]:.0%}", f"peak {usd(at(p, pk))}, {pk:%d %b %Y}"),
-             ("Days since peak", f"{ind['days_since_peak']}", "past lows: day 406, 363, 377"),
-             ("Days since halving", f"{ind['days_since_halving']}", "past lows: day 777, 889, 924"),
+             ("Days since peak", f"{ind['days_since_peak']}", "past lows: day " + ", ".join(map(str, cycle_windows(ind)["lag"]))),
+             ("Days since halving", f"{ind['days_since_halving']}", "past lows: day " + ", ".join(map(str, cycle_windows(ind)["low_d"]))),
              ("Low since peak", usd(low_v), f"close {low_d:%d %b %Y}"),
              ("Next halving (est.)", f"{ind['days_to_halving']} days", f"~{ind['next_halving']:%d %b %Y}")]
     if fng is not None and not fng.empty:
@@ -701,19 +724,42 @@ def build():
         "below" if wkl["close"] < min(wkl["sma20w"], wkl["ema21w"]) else "inside")
     done_buy = sum(st["share"] for st in cur_buy if st["fired"])
     nxt_open = nxt_sell[0]["opens"]
+    cw = cycle_windows(ind)
+    fmt = lambda xs: ", ".join(str(x) for x in xs)  # noqa: E731
+    lag_now = (low_d - pk).days
+    cur_low_txt = (f"This cycle's low so far ({usd(low_v)}, {low_d:%d %b %Y}) came {lag_now} days after the top, "
+                   + ("later than any past low, so lows are less punctual than tops."
+                      if lag_now > max(cw["lag"]) else "inside the past range."))
+    t0, t1 = cw["top"]
+    l0, l1 = cw["low"]
+    sl = nxt_sell
+    timing = f"""<div class="tablewrap"><table class="plan timing"><thead><tr><th>Next cycle</th><th>Past cycles point to</th><th>The plan acts</th></tr></thead><tbody>
+<tr><td><b>Top</b></td><td>{t0:%d %b} to {t1:%d %b %Y}<br><span class="dim">{fmt(cw["top_d"])} days after the last three halvings</span></td>
+<td>Sells by {sl[0]["latest"]:%d %b}, {sl[1]["latest"]:%d %b} and {sl[2]["latest"]:%d %b %Y} at the latest</td></tr>
+<tr><td><b>Low</b></td><td>{l0:%d %b} to {l1:%d %b %Y}<br><span class="dim">{fmt(cw["lag"])} days after the last three tops</span></td>
+<td>Buys on triggers from {nxt_buy[0]["opens"]:%b %Y}; anything unbought on {nxt_buy[-1]["latest"]:%d %b %Y}</td></tr>
+</tbody></table></div>
+<p class="how">Dates count from the next halving (~{nh:%d %b %Y}, {ind["nh_kind"]}) and update daily. The last dates are
+safety backstops, not forecasts: the plan expects to act around the windows in the middle column.</p>"""
+    e = cw["ext_max"]
+    ext_txt = (f"The 2.5x and 3.1x price levels are blow-off insurance: price reached {e[0]:.1f}x and {e[1]:.1f}x its "
+               f"20-week average in the 2013 and 2017 sell windows, but only {e[2]:.1f}x and {e[3]:.1f}x in 2021 and 2025, "
+               "so in recent cycles the dates did the selling.")
     plan_html = f"""<section id="plan-top">
 <p class="verdict plan">Rule of the plan: when a step's trigger hits <b>or</b> its latest date arrives, act on that
 step. No waiting for a better price. You get an email for each step.</p>
+<h3>When: past cycles versus the plan</h3>
+{timing}
 <h3>Now: re-entry after the 2025 top ({done_buy}% of the buy plan triggered)</h3>
 {plan_table(cur_buy)}
 <h3>Next: sell all BTC at the next top (25% + 25% + 50%)</h3>
-<p class="how">Selling window {nxt_open:%b %Y} to {nxt_sell[-1]["latest"]:%b %Y}, counted from the next halving
-(~{nh:%d %b %Y}, {ind["nh_kind"]}). Past tops came 525-546 days after a halving. A price target may bring a step
-forward, never hold it back.</p>
+<p class="how">Selling window {nxt_open:%b %Y} to {nxt_sell[-1]["latest"]:%b %Y}. Step 1 sells before the
+expected top in case it comes early (2013 topped at day 371); step 3 waits for the trend to break. {ext_txt}
+A price target may bring a step forward, never hold it back.</p>
 {plan_table(nxt_sell)}
 <h3>Then: buy back at the following bear market low (25% x 4 of the cash)</h3>
-<p class="how">Buy window {nxt_buy[0]["opens"]:%b %Y} to {nxt_buy[-1]["latest"]:%b %Y}. Past lows came 777-959 days
-after a halving. Each step buys when its trigger fires; anything still unbought is bought on the last date.</p>
+<p class="how">Buy window {nxt_buy[0]["opens"]:%b %Y} to {nxt_buy[-1]["latest"]:%b %Y}. Past lows came {fmt(cw["low_d"])}
+days after a halving. {cur_low_txt} So buying follows valuation triggers, with the last date as a backstop.</p>
 {plan_table(nxt_buy)}
 </section>"""
     plan_status = (f"Price is {ind['ext20w'].iloc[-1]:.2f}x its 20-week average; the last weekly close is {band_txt} "
@@ -748,8 +794,9 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
     body.append(plan_html)
     section("planchart", "Plan timeline",
             "Blue: price. Grey: 20-week average. Red lines: the two sell levels (2.5x and 3.1x the 20-week "
-            "average); they move with the average, so today's values are in the table above. Shaded: the buy windows "
-            "(green) and the sell window (red). Triangles: steps already triggered.",
+            "average); they move with the average, so today's values are in the table above. Light shading: the buy windows "
+            "(green) and the sell window (red). Darker bands: where the last three tops and lows landed, timed from "
+            "the next halving. Triangles: steps already triggered.",
             plan_fig(ind, cur_buy, nxt_sell, nxt_buy), plan_status)
     section("replay", "The same rules on past cycles",
             "Each line is a past cycle, as a multiple of its peak close, by days after its halving. Red triangles: "
@@ -785,9 +832,14 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
         fig.add_trace(line(thin(reg[col]).index, thin(reg[col]), name, color, 1.3, dash))
     fig.add_trace(line(thin(p).index, thin(p), "Price", BLUE, 2))
     style(fig, height=400, log=True, ytitle="USD")
+    zz = ind["resid"] / ind["resid"].std()
+    z_tops = ", ".join(f"{at(zz, x):+.1f}" for x in PEAKS[1:])
+    z_lows = ", ".join(f"{at(zz, x):+.1f}" for x in BOTTOMS[1:])
     section("regression", "Power-law (log regression) bands",
             "Log price against log time since 2009, fitted to all history, with bands one and two standard deviations "
-            "away, extended 18 months ahead. Each cycle's top has reached a lower band than the last.",
+            f"away, extended 18 months ahead. Distance from the line in standard deviations: tops {z_tops}; lows "
+            f"{z_lows}; now {zz.iloc[-1]:+.1f}. Tops shrink and lows sit deeper, so the line may be too steep for "
+            "today's market: a reading far below it means the model is stretched as much as that BTC is cheap.",
             fig, f"Now {usd(p.iloc[-1])} ({ind['vs_fair'].iloc[-1]:+.0%} vs fair value {usd(reg['fair'][last])}); "
                  f"-1 SD {usd(reg['lo1'][last])}, -2 SD {usd(reg['lo2'][last])}.")
 
@@ -1206,6 +1258,7 @@ table.tight td, table.tight th {{ padding:5px 6px 5px 0; }}
 table.tight td:first-child {{ color:{TEXT2}; min-width:78px; }}
 table.plan td {{ padding:8px 8px 8px 0; font-size:13px; }}
 table.plan td:last-child {{ white-space:nowrap; }}
+table.timing td:last-child {{ white-space:normal; }}
 .chip {{ display:inline-block; border-radius:10px; padding:1px 8px; font-size:11.5px; white-space:nowrap; margin-top:3px; }}
 .chip.low {{ background:rgba(10,172,35,0.18); color:#7fe08f; }}
 .chip.top {{ background:rgba(235,98,99,0.18); color:#ff9b9b; }}
