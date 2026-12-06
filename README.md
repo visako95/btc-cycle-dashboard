@@ -1,1 +1,26 @@
-# btc-cycle-dashboard
+# BTC cycle dashboard
+
+A personal Bitcoin cycle dashboard built from free data only. It updates itself every morning.
+
+## What it shows
+- Power-law (log regression) bands and distance from fair value
+- Own cycle risk score (0-1): distance from fair value, Mayer multiple, 1-year ROI, MVRV Z-score and Puell multiple, each ranked against earlier history
+- Bull market support band (20W SMA, 21W EMA); 200-day, 50-week and 200-week averages
+- Realised price, MVRV, MVRV Z-score, Puell multiple
+- ROI from each cycle peak, cycle low and halving; midterm-year year-to-date ROI; ROI after September midterm rate hikes; running 1-year ROI; drawdown
+- Weekly spot volume, Crypto Fear & Greed Index, US net liquidity and a liquidity tightness gauge
+
+## How it works
+1. Every day at 06:17 UTC, GitHub Actions runs `scripts/fetch_data.py`, which downloads the data into `data/`.
+2. `scripts/build_site.py` calculates the indicators and writes one web page.
+3. The page is published with GitHub Pages. If a source stops updating, the run fails and GitHub emails you.
+
+Cycle dates (peaks, lows, halvings) live in `scripts/cycle_dates.py`.
+
+## Data and credits
+- [Coin Metrics](https://coinmetrics.io/) Community Network Data, licensed CC BY-NC 4.0 (non-commercial use with attribution)
+- [Kraken](https://www.kraken.com/) public price feed, only for recent days Coin Metrics has not yet published
+- [alternative.me](https://alternative.me/crypto/fear-and-greed-index/) Crypto Fear & Greed Index
+- [FRED](https://fred.stlouisfed.org/), Federal Reserve Bank of St. Louis
+
+Personal, non-commercial use. Not financial advice.
