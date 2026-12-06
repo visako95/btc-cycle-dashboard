@@ -122,7 +122,7 @@ def compute(btc):
         v = btc["volume_reported_spot_usd_1d"].dropna().resample("W-SUN").sum()
         ind["volume_w"] = pd.DataFrame({"vol": v, "avg52": v.rolling(52).mean()})
 
-    # Scores, ITC-style: each reading ranked against all earlier history (0-1),
+    # Scores: each reading ranked against all earlier history (0-1),
     # averaged within its category; overall = mean of the categories.
     pp = pd.DataFrame({"Distance from fair value": exp_pct(resid), "Mayer multiple": exp_pct(ind["mayer"]),
                        "1-year ROI": exp_pct(np.log(ind["roi1y"]))})
@@ -447,8 +447,8 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
                            else pd.Series(dtype=float)]).dropna()
         section("scores", "Price and on-chain scores (0-1)",
                 "Each input ranked against all earlier history, then averaged. Price: distance from fair value, Mayer "
-                "multiple, 1-year ROI. On-chain: MVRV, MVRV Z-score, Puell multiple. Backtested against ITC's "
-                "dashboard at past lows and tops, the pattern matches closely (this dashboard's own formula).",
+                "multiple, 1-year ROI. On-chain: MVRV, MVRV Z-score, Puell multiple. Past cycle lows read 0.05-0.10 "
+                "and tops 0.6-0.95 (this dashboard's own formula).",
                 fig, "Inputs now: " + ", ".join(f"{k} {v:.2f}" for k, v in parts.items()) + ".")
 
     fig = go.Figure()
