@@ -84,6 +84,14 @@ CQ_ENDPOINTS = {  # endpoint: (prefix for columns, extra query parameters)
     "liquidations": ("cq_liq", {"exchange": "all_exchange"}),
     "taker-buy-sell-stats": ("cq_taker", {"exchange": "all_exchange"}),
 }
+# Added 06 Dec 2026 (all free):
+KRAKEN_GOLD = "https://api.kraken.com/0/public/OHLC?pair=PAXGUSD&interval={}"  # PAXG = 1 troy ounce of gold
+LLAMA_STABLES = "https://stablecoins.llama.fi/stablecoincharts/all"            # no key
+DERIBIT_DVOL = "https://www.deribit.com/api/v2/public/get_volatility_index_data"  # no key
+COINALYZE = "https://api.coinalyze.net/v1/{}"  # free key, 40 calls/min (one call per symbol)
+CZ_EXCHANGES = ("Binance", "Bybit", "OKX", "BitMEX", "Deribit", "Bitget")
+CZ_MAX_SYMBOLS = 12
+CZ_MIN_HOURS = 20
 CQ_MIN_HOURS = 20   # at most one full fetch a day, however often the workflow runs
 CQ_PAUSE = 7        # seconds between calls: stays under 10 calls a minute
 
@@ -187,6 +195,146 @@ def fetch_kraken():
     k = k.set_index("date")["close"].astype(float)
     today = pd.Timestamp(datetime.now(timezone.utc).date())
     return k[k.index < today]  # drop today's unfinished candle
+
+
+def fetch_gold():
+    """Gold in USD from PAXG on Kraken: weekly closes since listing, daily closes for the last ~720 days."""
+    today = pd.Timestamp(datetime.now(timezone.utc).date())
+    parts = {}
+    for iv in (10080, 1440):
+        body = get(KRAKEN_GOLD.format(iv)).json()
+        if body.get("error"):
+            raise RuntimeError(body["error"])
+        key = next(k for k in body["result"] if k != "last")
+        k = pd.DataFrame(body["result"][key]).iloc[:, [0, 4]]
+        k.columns = ["ts", "close"]
+        start = pd.to_datetime(k["ts"].astype(int), unit="s").dt.normalize()
+        days = 6 if iv == 10080 else 0  # a weekly candle closes six days after it opens
+        ser = pd.Series(k["close"].astype(float).values, index=start + pd.Timedelta(days=days))
+        parts[iv] = ser[ser.index < today]  # drop unfinished candles
+        time.sleep(1)
+    new = parts[1440].combine_first(parts[10080]).rename("paxg_usd")
+    out = DATA / "gold.csv"
+    if out.exists():
+        new = new.combine_first(pd.read_csv(out, index_col="date", parse_dates=True)["paxg_usd"])
+    new.index.name = "date"
+    new.sort_index().to_frame().to_csv(out)
+    status["gold_paxg"] = {"ok": True, "first": str(new.index.min().date()), "last_date": str(new.index.max().date())}
+
+
+def fetch_stablecoins():
+    rows = get(LLAMA_STABLES, headers=HEADERS).json()
+    df = pd.DataFrame([{"date": pd.to_datetime(int(r["date"]), unit="s").normalize(),
+                        "stable_usd": sum(v for v in (r.get("totalCirculatingUSD") or {}).values() if v)} for r in rows])
+    df = df.groupby("date").last()
+    df.to_csv(DATA / "stablecoins.csv")
+    status["stablecoins_defillama"] = {"ok": True, "first": str(df.index.min().date()), "last_date": str(df.index.max().date())}
+
+
+def fetch_dvol():
+    """Deribit BTC volatility index (DVOL, from 2021), daily candles, paged backwards."""
+    end = int(datetime.now(timezone.utc).timestamp() * 1000)
+    start = int(pd.Timestamp("2021-01-01").timestamp() * 1000)
+    rows = []
+    for _ in range(8):
+        r = get(DERIBIT_DVOL, params={"currency": "BTC", "start_timestamp": start, "end_timestamp": end,
+                                      "resolution": "1D"}, headers=HEADERS).json()
+        res = r.get("result") or {}
+        rows += res.get("data") or []
+        cont = res.get("continuation")
+        if not cont or cont <= start:
+            break
+        end = int(cont)
+        time.sleep(1)
+    if not rows:
+        raise RuntimeError(f"no rows: {str(r)[:120]}")
+    df = pd.DataFrame(rows).iloc[:, [0, 4]]
+    df.columns = ["ts", "dvol"]
+    df["date"] = pd.to_datetime(df["ts"].astype("int64"), unit="ms").dt.normalize()
+    df = df.groupby("date")["dvol"].last().to_frame()
+    df.to_csv(DATA / "dvol.csv")
+    status["dvol_deribit"] = {"ok": True, "first": str(df.index.min().date()), "last_date": str(df.index.max().date())}
+
+
+def fetch_coinalyze():
+    """Funding, open interest and liquidations for the main BTC perpetuals, summed across exchanges.
+    Free key: 40 calls a minute, one call per symbol. Daily history is kept by Coinalyze, so the cache can be rebuilt."""
+    key = os.environ.get("COINALYZE_KEY", "").strip()
+    if not key:
+        status["coinalyze"] = {"ok": False, "error": "no key (repository secret COINALYZE_KEY not found)"}
+        return
+    out, meta_f = CACHE / "coinalyze.csv", CACHE / "coinalyze_meta.json"
+    meta = json.loads(meta_f.read_text()) if meta_f.exists() else {}
+    now = datetime.now(timezone.utc)
+    old = pd.read_csv(out, index_col="date", parse_dates=True) if out.exists() else pd.DataFrame()
+    if not old.empty and meta.get("fetched_utc"):
+        age_h = (now - datetime.fromisoformat(meta["fetched_utc"])).total_seconds() / 3600
+        if age_h < CZ_MIN_HOURS:
+            status["coinalyze"] = {"ok": True, "skipped": f"fetched {age_h:.0f}h ago", "rows": int(len(old)),
+                                   "first": str(old.index.min().date()), "last_date": str(old.index.max().date())}
+            return
+    hdr = {**HEADERS, "api_key": key}
+    exch = {e["code"]: e["name"] for e in requests.get(COINALYZE.format("exchanges"), headers=hdr, timeout=40).json()}
+    mk = requests.get(COINALYZE.format("future-markets"), headers=hdr, timeout=40).json()
+    pick = []
+    for name in CZ_EXCHANGES:
+        cands = [m for m in mk if exch.get(m.get("exchange")) == name and m.get("base_asset") == "BTC"
+                 and m.get("is_perpetual") and str(m.get("quote_asset", "")).upper() in ("USDT", "USD", "USDC")]
+        cands.sort(key=lambda m: (str(m.get("quote_asset")).upper() != "USDT", m["symbol"]))
+        pick += [m["symbol"] for m in cands[:2]]
+    pick = pick[:CZ_MAX_SYMBOLS]
+    if not pick:
+        raise RuntimeError(f"no BTC perpetuals found (exchanges: {list(exch.values())[:12]})")
+    since = (old.index.max() - pd.Timedelta(days=10)) if not old.empty else pd.Timestamp("2016-01-01")
+    params = {"symbols": ",".join(pick), "interval": "daily", "from": int(since.timestamp()), "to": int(now.timestamp())}
+    report, per = {}, {}
+    for i, (ep, extra) in enumerate((("open-interest-history", {"convert_to_usd": "true"}),
+                                    ("funding-rate-history", {}),
+                                    ("liquidation-history", {"convert_to_usd": "true"}))):
+        if i:
+            time.sleep(62)  # one call per symbol: stay under 40 a minute
+        r = requests.get(COINALYZE.format(ep), headers=hdr, params={**params, **extra}, timeout=60)
+        if r.status_code != 200:
+            report[ep] = f"HTTP {r.status_code}: {clean(r.text[:120], key)}"
+            continue
+        frames = {}
+        for item in r.json():
+            h = pd.DataFrame(item.get("history") or [])
+            if h.empty or "t" not in h:
+                continue
+            h.index = pd.to_datetime(h.pop("t").astype("int64"), unit="s").dt.normalize()
+            frames[item["symbol"]] = h.apply(pd.to_numeric, errors="coerce")
+        per[ep] = frames
+        f0 = next(iter(frames.values()), pd.DataFrame())
+        report[ep] = {"symbols": len(frames), "fields": list(f0.columns),
+                      "first": str(min(x.index.min() for x in frames.values()).date()) if frames else None}
+    cols = {}
+    oi = per.get("open-interest-history", {})
+    if oi:
+        oic = pd.DataFrame({s_: f_["c"] for s_, f_ in oi.items() if "c" in f_})
+        cols["cz_oi_usd"] = oic.sum(axis=1, min_count=1)
+        cols["cz_symbols"] = oic.notna().sum(axis=1)
+    fr = per.get("funding-rate-history", {})
+    if fr:
+        frc = pd.DataFrame({s_: f_["c"] for s_, f_ in fr.items() if "c" in f_})
+        if oi:
+            w = oic.reindex_like(frc).where(frc.notna())
+            cols["cz_funding"] = (frc * w).sum(axis=1, min_count=1) / w.sum(axis=1, min_count=1)
+        cols["cz_funding_mean"] = frc.mean(axis=1)
+    lq = per.get("liquidation-history", {})
+    if lq:
+        cols["cz_liq_long"] = pd.DataFrame({s_: f_["l"] for s_, f_ in lq.items() if "l" in f_}).sum(axis=1, min_count=1)
+        cols["cz_liq_short"] = pd.DataFrame({s_: f_["s"] for s_, f_ in lq.items() if "s" in f_}).sum(axis=1, min_count=1)
+    if cols:
+        new = pd.DataFrame(cols).sort_index()
+        new = new[new.index < pd.Timestamp(now.date())]  # today's bar is unfinished
+        merged = new.combine_first(old) if not old.empty else new
+        merged.index.name = "date"
+        merged.to_csv(out)
+        meta_f.write_text(json.dumps({"fetched_utc": now.isoformat()}))
+    status["coinalyze"] = {"ok": bool(cols), "symbols": pick, "endpoints": report,
+                           "first": str(pd.DataFrame(cols).index.min().date()) if cols else None,
+                           "last_date": str(pd.DataFrame(cols).index.max().date()) if cols else None}
 
 
 def clean(msg, *secrets):
@@ -409,6 +557,15 @@ def main():
     except Exception as e:  # noqa: BLE001
         status["bgeometrics"] = {"ok": False, "error": clean(e, os.environ.get("BGEOMETRICS_KEY", ""))}
     probe_coinglass()
+    for name, fn in (("gold_paxg", fetch_gold), ("stablecoins_defillama", fetch_stablecoins), ("dvol_deribit", fetch_dvol)):
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            status[name] = {"ok": False, "error": str(e)[:200]}
+    try:
+        fetch_coinalyze()
+    except Exception as e:  # noqa: BLE001
+        status["coinalyze"] = {"ok": False, "error": clean(e, os.environ.get("COINALYZE_KEY", ""))}
     try:
         fetch_cryptoquant()
     except Exception as e:  # noqa: BLE001

@@ -37,6 +37,7 @@ jobs:
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}          # free; see README
           BGEOMETRICS_KEY: ${{ secrets.BGEOMETRICS_KEY }}    # free tier
+          COINALYZE_KEY: ${{ secrets.COINALYZE_KEY || secrets.COINALYZE_API_KEY || secrets.COINALYZE || secrets.COINALYSE_KEY || secrets.COINALYSE_API_KEY || secrets.COINALYSE || secrets.COINALYZE_API || secrets.COINALYSE_API }}
           # free Basic plan; whichever name the secret was saved under
           CRYPTOQUANT_KEY: ${{ secrets.CRYPTOQUANT_KEY || secrets.CRYPTOQUANT_API_KEY || secrets.CRYPTOQUANT || secrets.CRYPTOQUANT_API || secrets.CQ_KEY || secrets.CQ_API_KEY || secrets.CRYPTOQUANT_TOKEN }}
       - name: Build dashboard
