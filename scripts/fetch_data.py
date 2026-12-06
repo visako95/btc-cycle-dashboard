@@ -28,7 +28,7 @@ CM_API = "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
 CM_SEED = "https://raw.githubusercontent.com/coinmetrics/data/master/csv/btc.csv"
 CM_METRICS = [
     "PriceUSD", "CapMrktCurUSD", "CapMVRVCur", "SplyCur",
-    "IssTotUSD", "FeeTotUSD", "volume_reported_spot_usd_1d",
+    "IssTotUSD", "volume_reported_spot_usd_1d",
 ]
 KRAKEN = "https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=1440"
 FNG = "https://api.alternative.me/fng/?limit=0&format=json"
@@ -46,10 +46,23 @@ FRED_SERIES = {
 status = {}
 
 
-def get(url, **kw):
-    r = requests.get(url, headers=HEADERS, timeout=TIMEOUT, **kw)
-    r.raise_for_status()
-    return r
+def get(url, headers=None, tries=3, timeout=TIMEOUT, **kw):
+    """GET with a few retries; raises the last error if every try fails."""
+    err = None
+    for i in range(tries):
+        try:
+            r = requests.get(url, headers=headers or HEADERS, timeout=timeout, **kw)
+            r.raise_for_status()
+            return r
+        except requests.RequestException as e:
+            err = e
+            time.sleep(5 * (i + 1))
+    raise err
+
+
+# FRED's download endpoint can stall for non-browser clients.
+FRED_HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                              "Chrome/124.0 Safari/537.36", "Accept": "text/csv,*/*"}
 
 
 def cm_api(metrics):
@@ -169,7 +182,8 @@ def main():
     macro = []
     for sid in FRED_SERIES:
         try:
-            s = pd.read_csv(io.StringIO(get(FRED.format(sid)).text), na_values=".")
+            s = pd.read_csv(io.StringIO(get(FRED.format(sid), headers=FRED_HEADERS, timeout=40).text),
+                            na_values=".")
             s.columns = ["date", sid]
             s["date"] = pd.to_datetime(s["date"])
             macro.append(s.set_index("date")[sid])
