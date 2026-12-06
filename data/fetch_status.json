@@ -57,12 +57,7 @@
   },
   "bgeometrics": {
     "ok": true,
-    "metrics_ok": [
-      "terminal-price"
-    ],
-    "metrics_failed": [],
-    "calls_made": 1,
-    "last_date": "2026-12-05"
+    "skipped": "fetched 1h ago (rate limit guard)"
   },
-  "fetched_utc": "2026-12-06 12:40"
+  "fetched_utc": "2026-12-06 12:41"
 }
