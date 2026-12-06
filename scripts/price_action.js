@@ -22,8 +22,14 @@
         }
       }
       if (!(lo > 0 && hi > lo)) return;
+      var vmax = 0;
+      for (var j = 0; j < T.length; j++) {
+        if (T[j] >= a && T[j] <= b + 7 * 864e5 && D.vol[j] != null && D.vol[j] > vmax) vmax = D.vol[j];
+      }
+      var upd = { "yaxis.range": [Math.log10(lo * 0.9), Math.log10(hi * 1.1)], "yaxis.autorange": false };
+      if (vmax > 0) { upd["yaxis2.range"] = [0, vmax * 1.15]; upd["yaxis2.autorange"] = false; }
       busy = true;
-      Plotly.relayout(gd, { "yaxis.range": [Math.log10(lo * 0.9), Math.log10(hi * 1.1)], "yaxis.autorange": false })
+      Plotly.relayout(gd, upd)
         .then(function () { busy = false; }, function () { busy = false; });
     }
     gd.on("plotly_relayout", function (e) {

@@ -1068,9 +1068,13 @@ def price_action_fig(W, wk):
     vis = c[view0:]
     lo_ = min(float(vis["low"].min()), float(W.loc[view0:, ["s400"]].min().min()) if W["s400"].notna().any() else 1e12)
     hi_ = float(vis["high"].max())
-    ys = np.concatenate([c["low"].values, c["high"].values])
-    fig.update_yaxes(type="log", row=1, col=1, **log_ticks(ys[ys > 0]))
+    tv = [m * 10 ** e for e in range(0, 7) for m in (1, 1.5, 2, 3, 4, 5, 6, 8)]
+    tt = [(f"${v / 1e6:g}M" if v >= 1e6 else f"${v / 1e3:g}k" if v >= 1e3 else f"${v:g}") for v in tv]
+    fig.update_yaxes(type="log", row=1, col=1, tickvals=tv, ticktext=tt)
     fig.update_yaxes(range=[np.log10(lo_ * 0.9), np.log10(hi_ * 1.1)], row=1, col=1)
+    vv = c.loc[view0:, "volume"].dropna()
+    if len(vv):
+        fig.update_yaxes(range=[0, float(vv.max()) * 1.15], row=2, col=1)
     fig.update_yaxes(title_text="USD", row=1, col=1)
     fig.update_yaxes(title_text="Vol", row=2, col=1, tickformat="~s")
     fig.update_yaxes(title_text="RSI", row=3, col=1, range=[10, 95], tickvals=[30, 50, 70])
@@ -1084,6 +1088,7 @@ def pa_js(W, wk):
     data = dict(x=[f"{d:%Y-%m-%d}" for d in c.index], lo=[round(float(v), 2) for v in c["low"]],
                 hi=[round(float(v), 2) for v in c["high"]], op=[round(float(v), 2) for v in c["open"]],
                 cl=[round(float(v), 2) for v in c["close"]],
+                vol=[None if pd.isna(v) else round(float(v), 1) for v in c["volume"]],
                 mas=[[None if pd.isna(v) else round(float(v), 2) for v in lines[f"s{n}"]] for n in (50, 200, 300, 400)]
                 + [[None if pd.isna(v) else round(float(v), 2) for v in lines[k]] for k in ("s20", "e21")])
     return PA_JS.read_text().replace("__DATA__", json.dumps(data, separators=(",", ":")))
