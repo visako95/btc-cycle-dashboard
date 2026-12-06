@@ -1147,7 +1147,6 @@ def price_action_html(ind, W, wk, last):
             rows.append((f"{n}-week SMA", f"{usd(val)} ({px / val - 1:+.0%}){fb}", note))
     rows.append(("Weekly volume", vol_txt, "Capitulation lows came on volume spikes"))
     fo = fakeouts(W, ind)
-    fo_txt = "; ".join(f"{d:%b %Y} {k} at {usd(c0)} then {lo / c0 - 1:+.0%}" for d, k, c0, lo in fo)
     fig = price_action_fig(W, wk)
     src = ("Candles: Bitstamp daily OHLC grouped into weeks (Monday-Sunday); averages and RSI use Coin Metrics weekly "
            "closes, the same data as the plan's rules.") if wk["volume"].notna().any() else (
@@ -1162,9 +1161,7 @@ crosses the 50-week SMA. Drag or pinch to zoom; the price axis rescales to the w
 <th>Why it matters</th></tr></thead><tbody>
 {"".join(f'<tr><td>{a}</td><td class="now">{b_}</td><td class="dim">{c}</td></tr>' for a, b_, c in rows)}
 </tbody></table></div>
-<p class="verdict alarm">Fakeout guard: since 2018, every weekly close back above the band or the 50W SMA that came
-before the cycle low failed ({len(fo)} of {len(fo)}): {fo_txt}. So these reclaims only count after buy step 3 (overall
-score 0.08 or lower), which is exactly how step 4 is built.</p>
+{guard_html(ind, W, fo)}
 <script>{pa_js(W, wk)}</script></section>"""
 
 
@@ -1230,6 +1227,193 @@ def dca_state(W, nxt_buy, last):
     return {"id": f"dca-{W.index[-1]:%Y-%m-%d}", "active": active, "week_end": f"{W.index[-1]:%Y-%m-%d}",
             "units": int(dca_units(lw)), "why": why, "window": [f"{w0:%Y-%m-%d}", f"{w1:%Y-%m-%d}"],
             "weeks": DCA_WEEKS, "share": DCA_SHARE, "close": float(lw["c"])}
+
+
+
+def tap_profile(ohlc, start, r=1.025):
+    """Time and volume at price from daily candles since `start`: each day counts once in every log-spaced price bin
+    its low-high range touches; its volume is spread over that range."""
+    d = ohlc[start:].dropna(subset=["low", "high"])
+    d = d[(d["low"] > 0) & (d["high"] >= d["low"])]
+    le = np.arange(np.log(d["low"].min()) - 1e-9, np.log(d["high"].max()) + np.log(r), np.log(r))
+    days, vol = np.zeros(len(le) - 1), np.zeros(len(le) - 1)
+    vols = d["volume"].fillna(0).values if "volume" in d else np.zeros(len(d))
+    for l, h, v in zip(np.log(d["low"].values), np.log(d["high"].values), vols):
+        i0 = max(int(np.searchsorted(le, l, side="right")) - 1, 0)
+        i1 = min(int(np.searchsorted(le, h, side="right")) - 1, len(days) - 1)
+        days[i0:i1 + 1] += 1
+        if h > l:
+            ov = np.clip(np.minimum(le[i0 + 1:i1 + 2], h) - np.maximum(le[i0:i1 + 1], l), 0, None)
+            vol[i0:i1 + 1] += v * ov / (h - l)
+        else:
+            vol[i0] += v
+    return np.exp(le), days, vol
+
+
+def _zone(edges, vals, px, below=True, q=0.7):
+    """Nearest run of heavy bins (at or above the q-quantile of the profile) below or above the price."""
+    thr = np.quantile(vals[vals > 0], q)
+    heavy = vals >= thr
+    idx = range(len(vals) - 1, -1, -1) if below else range(len(vals))
+    run = []
+    for i in idx:
+        mid = (edges[i] * edges[i + 1]) ** 0.5
+        if (below and mid >= px) or (not below and mid <= px):
+            continue
+        if heavy[i]:
+            run.append(i)
+        elif run:
+            if len(run) >= 2:
+                break
+            run = []
+    if len(run) < 2:
+        return None
+    return float(edges[min(run)]), float(edges[max(run) + 1])
+
+
+def profile_html(ohlc, W, wk, p):
+    if ohlc is None or ohlc.empty or "volume" not in ohlc:
+        return ""
+    lo_d = pd.Timestamp(BOTTOMS[-1])
+    px, px_d = float(ohlc["close"].iloc[-1]), ohlc.index[-1]
+    e22, d22, v22 = tap_profile(ohlc, lo_d)
+    e11, d11, _ = tap_profile(ohlc, "2011-08-18")
+    f11e, f11d, _ = tap_profile(ohlc, "2011-08-18", r=1.01)   # narrow bins for the single most-visited price
+    f22e, f22d, f22v = tap_profile(ohlc, lo_d, r=1.01)
+    poc11, poc22, vpoc = int(f11d.argmax()), int(f22d.argmax()), int(f22v.argmax())
+    below = _zone(e22, v22, px, True)
+    above = _zone(e22, v22, px, False)
+    i_now = int(np.clip(np.searchsorted(e22, px) - 1, 0, len(d22) - 1))
+    rng = (e22[:-1] >= W["c"][lo_d:].min() * 0.95)
+    pct_now = float((d22[rng] <= d22[i_now]).mean())
+    thin = pct_now < 0.35
+    c = wk.dropna(subset=["open", "high", "low", "close"])[lo_d - pd.Timedelta(days=7):]
+    fig = make_subplots(rows=1, cols=2, shared_yaxes=True, column_widths=[0.6, 0.4], horizontal_spacing=0.02)
+    fig.add_trace(go.Candlestick(x=c.index, open=c["open"], high=c["high"], low=c["low"], close=c["close"],
+                                 name="BTC weekly", showlegend=False,
+                                 increasing=dict(line=dict(color=GREEN, width=1), fillcolor=GREEN),
+                                 decreasing=dict(line=dict(color=RED, width=1), fillcolor=RED)), row=1, col=1)
+
+    def step(edges, vals, name, col, vis, fmt):
+        y = np.repeat(edges, 2)[1:-1]
+        x = np.repeat(vals, 2)
+        return go.Scatter(x=x, y=y, mode="lines", line=dict(color=col, width=1), fill="tozerox",
+                          fillcolor=col.replace("rgb", "rgba").replace(")", ",0.45)") if col.startswith("rgb") else col,
+                          name=name, visible=vis, showlegend=False, hovertemplate=fmt + "<extra></extra>")
+    fig.add_trace(step(e22, d22, "Days since 2022 low", "rgb(106,171,241)", True, "%{x:.0f} days at %{y:$,.0f}"), row=1, col=2)
+    fig.add_trace(step(e11, d11, "Days since 2011", "rgb(214,170,60)", False, "%{x:.0f} days at %{y:$,.0f}"), row=1, col=2)
+    fig.add_trace(step(e22, v22, "Volume since 2022 low", "rgb(180,120,220)", False, "%{x:,.0f} BTC at %{y:$,.0f}"), row=1, col=2)
+    for y0, y1, col, lab in ((below or (None, None)) + ("rgba(10,172,35,0.18)", "Heavy zone below"),
+                             (above or (None, None)) + ("rgba(235,98,99,0.16)", "Heavy zone above")):
+        if y0:
+            fig.add_hrect(y0=y0, y1=y1, fillcolor=col, line_width=0, layer="below", row="all", col="all")
+    fig.add_hline(y=px, line=dict(color=TEXT, width=1, dash="dash"), row="all", col="all")
+    poc_y = float((f11e[poc11] * f11e[poc11 + 1]) ** 0.5)
+    fig.add_hline(y=poc_y, line=dict(color=YELLOW, width=1, dash="dot"), row="all", col="all")
+    style(fig, height=460, dates=False)
+    tv = [m * 10 ** e for e in range(3, 7) for m in (1, 1.5, 2, 3, 4, 5, 6, 8)]
+    tt = [(f"${v / 1e3:g}k") for v in tv]
+    fig.update_yaxes(type="log", tickvals=tv, ticktext=tt, range=[np.log10(float(c["low"].min()) * 0.92),
+                                                                  np.log10(float(c["high"].max()) * 1.06)])
+    fig.update_xaxes(rangeslider_visible=False)
+    fig.update_xaxes(title_text="days", row=1, col=2, title_font=dict(size=11, color=TEXT2))
+    fig.update_layout(margin=dict(t=16))
+    z = lambda t: f"{usd(t[0])}-{usd(t[1])}" if t else "none found"  # noqa: E731
+    rows = [("Most-visited price since 2011", f"{usd(f11e[poc11])}-{usd(f11e[poc11 + 1])}: {int(f11d[poc11])} days",
+             "The yellow dotted line. Big clusters of time tend to act as support or resistance"),
+            ("Most-visited price since the 2022 low", f"{usd(f22e[poc22])}-{usd(f22e[poc22 + 1])}: {int(f22d[poc22])} days", ""),
+            ("Most traded since the 2022 low (volume)", f"{usd(f22e[vpoc])}-{usd(f22e[vpoc + 1])}", "Bitstamp volume"),
+            ("Where price is now", f"{usd(px)} ({px_d:%d %b}): {int(d22[i_now])} days since the 2022 low"
+             + (" - a thin zone" if thin else ""),
+             "Thin zones rarely hold: price tends to move through them fast, both ways" if thin else
+             "Price is inside a well-traded zone"),
+            ("Nearest heavy volume zone below", z(below), "Green band: the next likely support if price keeps falling"),
+            ("Nearest heavy volume zone above", z(above), "Red band: likely resistance on the way back up")]
+    return f"""<section id="tpo"><h3>Time and volume at price</h3>
+<p class="how">How many days Bitcoin's daily range has spent at each price, and how much traded there (Bitstamp
+volume, spread over each day's range). Left: weekly candles since the 2022 low; right: the profile in 2.5% price steps
+(the buttons switch between days since the 2022 low, days since 2011, and volume since the 2022 low). White dashed line = price now.</p>
+<div class="seg" id="tpo-seg"><button type="button" class="on" data-i="1">Days since 2022 low</button><button
+type="button" data-i="2">Days since 2011</button><button type="button" data-i="3">Volume</button></div>
+{html_fig(fig, "tpo-fig")}
+<script>(function () {{
+  var seg = document.getElementById("tpo-seg");
+  seg.addEventListener("click", function (e) {{
+    var b = e.target.closest("button"); if (!b || !window.Plotly) return;
+    var i = +b.dataset.i, vis = [true, i === 1, i === 2, i === 3];
+    seg.querySelectorAll("button").forEach(function (x) {{ x.classList.toggle("on", x === b); }});
+    Plotly.update("tpo-fig", {{ visible: vis }}, {{ "xaxis2.title.text": i === 3 ? "BTC (Bitstamp)" : "days" }});
+  }});
+}})();</script>
+<div class="tablewrap"><table class="pa"><thead><tr><th>Level</th><th>Now</th><th>What it means</th></tr></thead><tbody>
+{"".join(f'<tr><td>{a}</td><td class="now">{b_}</td><td class="dim">{c_}</td></tr>' for a, b_, c_ in rows)}
+</tbody></table></div>
+<p class="how">Zones are context, not triggers: the plan's rules do not use them. A day counts once in every price step
+its high-low range touched, so wide days count in many steps.</p></section>"""
+
+
+def guard_html(ind, W, fo):
+    p = ind["price"]
+    lw = W.dropna(subset=["bh"]).iloc[-1]
+    s3 = {}
+    s4 = {}
+    for h in HALVINGS:
+        st = buy_steps(ind, h, [])
+        if st[2]["fired"] and st[2]["why"] == "trigger":
+            s3[h] = (st[2]["when"], st[2]["price"])
+        if st[3]["fired"] and st[3]["why"] == "trigger":
+            s4[h] = (st[3]["when"], st[3]["price"], float(p[st[3]["when"]:].min()))
+    cur3 = s3.get(HALVINGS[-1])
+    need = float(lw["bh"])
+    now_txt = (f"Step 3 fired on {cur3[0]:%d %b %Y} at {usd(cur3[1])}. So from now on, the next weekly close above the band "
+               f"counts: today that means above {usd(need)} ({need / float(lw['c']) - 1:+.0%} from the last weekly close). "
+               "That would be buy step 4." if cur3 else
+               f"Step 3 has not fired yet, so a weekly close above the band ({usd(need)}) would be treated as a likely trap.")
+    s4_txt = "; ".join(f"{d:%b %Y} at {usd(v)}, price never closed below {usd(m)} again" for d, v, m in s4.values())
+    view0 = pd.Timestamp("2017-10-01")
+    w = W[view0:]
+    fig = go.Figure()
+    fig.add_trace(line(w.index, w["bl"], "Band low", "rgba(0,0,0,0)", 0.1, showlegend=False, hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=w.index, y=w["bh"], mode="lines", line=dict(width=0.1, color="rgba(0,0,0,0)"),
+                             fill="tonexty", fillcolor="rgba(160,150,40,0.35)", name="Support band", hoverinfo="skip"))
+    fig.add_trace(line(w.index, w["c"], "Weekly close", TEXT, 1.4))
+    tr = [x for x in fo if x[0] >= view0]
+    fig.add_trace(go.Scatter(x=[x[0] for x in tr], y=[x[2] for x in tr], mode="markers", name="Trap (before step 3)",
+                             customdata=[f"{x[3] / x[2] - 1:.0%}" for x in tr],
+                             marker=dict(symbol="x", size=11, color=RED, line=dict(color=RED, width=1)),
+                             hovertemplate="Trap at %{y:$,.0f}, then %{customdata}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=[v[0] for v in s3.values()], y=[v[1] for v in s3.values()], mode="markers+text",
+                             name="Step 3 (score 0.08)", text=["3"] * len(s3), textposition="bottom center",
+                             textfont=dict(color=YELLOW, size=11),
+                             marker=dict(symbol="circle", size=10, color=YELLOW, line=dict(color="#000", width=1)),
+                             hovertemplate="Step 3: %{y:$,.0f}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=[v[0] for v in s4.values()], y=[v[1] for v in s4.values()], mode="markers+text",
+                             name="Step 4 (real reclaim)", text=["4 ✓"] * len(s4), textposition="top center",
+                             textfont=dict(color=GREEN, size=11),
+                             marker=dict(symbol="triangle-up", size=12, color=GREEN, line=dict(color="#000", width=1)),
+                             hovertemplate="Step 4: %{y:$,.0f}<extra></extra>"))
+    fig.add_shape(type="line", x0=W.index[-1] - pd.Timedelta(days=200), x1=W.index[-1] + pd.Timedelta(days=60),
+                  y0=need, y1=need, line=dict(color=GREEN, width=1.5, dash="dash"))
+    style(fig, height=380, ytitle="USD")
+    tv = [m * 10 ** e for e in range(3, 7) for m in (1, 2, 3, 5)]
+    fig.update_yaxes(type="log", tickvals=tv, ticktext=[f"${v / 1e3:g}k" for v in tv])
+    fig.update_xaxes(range=[view0, W.index[-1] + pd.Timedelta(days=60)])
+    falls = [x[3] / x[2] - 1 for x in fo]
+    return f"""<div class="guard"><h3>Fakeout guard: when does a move back above the band count?</h3>
+<div class="flow">
+<div class="fbox red"><b>1. Bear market: price under the band</b><br>A weekly close back above the band or the 50W average
+is usually a trap. Since 2018, {len(fo)} of {len(fo)} failed and price then fell another {-max(falls):.0%} to {-min(falls):.0%}.</div>
+<div class="farrow">↓</div>
+<div class="fbox yellow"><b>2. Buy step 3 fires</b><br>The overall score drops to 0.08 or lower: the deep-value signal
+that came at or near the last lows.</div>
+<div class="farrow">↓</div>
+<div class="fbox green"><b>3. Now a weekly close above the band counts</b><br>That is buy step 4. It fired in
+{s4_txt}.</div>
+</div>
+<p class="verdict plan">{now_txt}</p>
+{html_fig(fig, "guard-fig")}
+<p class="how">Red ✕ = traps (tap one to see the drop that followed), yellow 3 = buy step 3, green 4 ✓ = buy step 4.
+Dashed green line = the level a weekly close must beat now ({usd(need)}).</p></div>"""
 
 
 EXIT_JS = Path(__file__).with_name("exit_planner.js")
@@ -1512,6 +1696,7 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
     group("pa", "Price action", "Weekly candles with the bull market support band and the long weekly averages: "
           "what price itself is doing, next to the valuation and on-chain readings.")
     body.append(price_action_html(ind, PW, PWK, last))
+    body.append(profile_html(d.get("ohlc"), PW, PWK, p))
 
     # ===== Cycle-break monitor =====
     group("monitor", "Cycle-break monitor", "Is the four-year cycle still behaving as it did? Each test compares this "
@@ -2227,6 +2412,13 @@ table.timing td:last-child {{ white-space:normal; }}
 table.xt td.sell {{ color:#7fe08f; }}
 #blowoff td:first-child {{ min-width:130px; }}
 table.rules td, table.pa td {{ white-space:normal; vertical-align:top; }}
+.guard {{ margin-top:14px; }}
+.flow {{ display:flex; flex-direction:column; gap:2px; margin:8px 0 10px; }}
+.fbox {{ border-radius:10px; padding:9px 12px; font-size:13.5px; line-height:1.45; border:1px solid #333; }}
+.fbox.red {{ background:#2a1717; border-color:#5a2a2a; }}
+.fbox.yellow {{ background:#2a2512; border-color:#5a4a1a; }}
+.fbox.green {{ background:#132a17; border-color:#245a2c; }}
+.farrow {{ text-align:center; color:{TEXT2}; font-size:16px; line-height:1.1; }}
 table.rules td:first-child {{ min-width:96px; }}
 table.pa td:first-child {{ min-width:120px; }}
 table.pa td:nth-child(2) {{ min-width:170px; }}
