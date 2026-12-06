@@ -107,7 +107,8 @@ def load():
     status = json.loads((DATA / "fetch_status.json").read_text()) if (DATA / "fetch_status.json").exists() else {}
     return dict(btc=btc, fng=read(DATA / "fear_greed.csv"), macro=read(DATA / "macro.csv"),
                 bg=tidy_bg(read(CACHE / "bgeometrics.csv")), lic=read(CACHE / "macro_licensed.csv"),
-                cq=read(CACHE / "cryptoquant.csv"), status=status)
+                cq=read(CACHE / "cryptoquant.csv"), cz=read(CACHE / "coinalyze.csv"), gold=read(DATA / "gold.csv"),
+                stables=read(DATA / "stablecoins.csv"), dvol=read(DATA / "dvol.csv"), status=status)
 
 
 def at(s, date):
@@ -280,8 +281,11 @@ def signals(ind, bg, fng):
             defs.append(("Stablecoin dominance", bg["stable_dom"], "{:.1f}%", False))
         if "sth_sopr" in bg:
             defs.append(("Short-term holder SOPR (30-day)", bg["sth_sopr"].rolling(30, min_periods=20).mean(), "{:.3f}", True))
-        if "funding_rate" in bg:
-            defs.append(("Funding rate per 8h (30-day)", bg["funding_rate"].rolling(30, min_periods=20).mean(), "{:.3%}", True))
+
+    if "funding" in ind:
+        defs.append(("Funding rate per 8h (30-day)", ind["funding"].rolling(30, min_periods=20).mean(), "{:.3%}", True))
+    if "ssr" in ind:
+        defs.append(("Stablecoin supply ratio", ind["ssr"], "{:.1f}", True))
     if fng is not None:
         defs.append(("Fear & Greed (30-day avg)", fng["value"].astype(float).rolling(30).mean(), "{:.0f}", True))
     rows = []
@@ -859,6 +863,29 @@ def build():
     cq = d["cq"]
     ind = compute(btc)
     p, last, reg = ind["price"], ind["last"], ind["reg"]
+    cz, gold, stables, dvol = d["cz"], d["gold"], d["stables"], d["dvol"]
+    # Leverage: Coinalyze (summed across the main exchanges, longest history) if present, else BGeometrics.
+    lev = {}
+    if cz is not None and not cz.empty and "cz_funding" in cz and cz["cz_funding"].notna().sum() > 60:
+        fz = (cz["cz_funding"].combine_first(cz["cz_funding_mean"]) if "cz_funding_mean" in cz else cz["cz_funding"]).dropna()
+        if fz.abs().median() > 0.002:  # Coinalyze reports percent; keep fractions per 8 hours
+            fz = fz / 100
+        lev = dict(funding=fz, oi=cz["cz_oi_usd"].dropna() if "cz_oi_usd" in cz else None,
+                   liq_long=cz["cz_liq_long"].dropna() if "cz_liq_long" in cz else None,
+                   liq_short=cz["cz_liq_short"].dropna() if "cz_liq_short" in cz else None,
+                   src='<a href="https://coinalyze.net/">Coinalyze</a> (main exchanges summed)')
+    elif bg is not None and "funding_rate" in bg:
+        lev = dict(funding=bg["funding_rate"].dropna(), oi=bg["oi_futures"].dropna() if "oi_futures" in bg else None,
+                   liq_long=None, liq_short=None, src="BGeometrics (last 4 years)")
+    if lev:
+        ind["funding"] = lev["funding"]
+    if gold is not None and "paxg_usd" in gold:
+        g = gold["paxg_usd"].dropna()
+        ind["btc_gold"] = (p / g.reindex(p.index).ffill(limit=7)).dropna()
+    if stables is not None and "stable_usd" in stables and "CapMrktCurUSD" in btc:
+        st_ = stables["stable_usd"].dropna()
+        st_ = st_[st_ > 1e9]  # skip the early years when stablecoins were negligible
+        ind["ssr"] = (btc["CapMrktCurUSD"].reindex(st_.index) / st_).dropna()
     body, notes = [], []
     pk = pd.Timestamp(PEAKS[-1])
     low_d, low_v = ind["cycle_low"]
@@ -1146,10 +1173,14 @@ monthly amounts; never average down with borrowed money.</td></tr>
     if f30 is not None:
         brow.append(("Fear & Greed, 30-day", f"{f30.iloc[-1]:.0f}",
                      ", ".join("n/a" if np.isnan(at(f30, t)) else f"{at(f30, t):.0f}" for t in tops)))
-    if bg is not None and "funding_rate" in bg and bg["funding_rate"].notna().any():
-        fr7 = bg["funding_rate"].dropna().rolling(7).mean()
+    if lev:
+        fr7 = lev["funding"].rolling(7).mean()
         brow.append(("Funding rate per 8h, 7-day avg", f"{fr7.iloc[-1]:.3%}",
-                     ", ".join("n/a" if t < fr7.index[0] else f"{at(fr7, t):.3%}" for t in tops)))
+                     ", ".join("n/a" if t < fr7.dropna().index[0] else f"{at(fr7, t):.3%}" for t in tops)))
+    if dvol is not None and "dvol" in dvol:
+        dv = dvol["dvol"].dropna()
+        brow.append(("Options implied volatility (DVOL)", f"{dv.iloc[-1]:.0f}",
+                     ", ".join("n/a" if t < dv.index[0] else f"{at(dv, t):.0f}" for t in tops)))
     elif CQ_PUBLIC and cq is not None and not cq.empty and "cq_funding_funding_rates" in cq:
         fr7 = cq["cq_funding_funding_rates"].dropna().rolling(7).mean()
         brow.append(("Funding rate, 7-day avg (CryptoQuant)", f"{fr7.iloc[-1]:.4f}", "history builds from Dec 2026"))
@@ -1209,6 +1240,19 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
                 "Data: FRED (S&P Dow Jones Indices).", fig,
                 f"Now {ratio.iloc[-1]:.2f} ({ratio.iloc[-1] / at(ratio, ratio.index[-1] - pd.Timedelta(days=365)) - 1:+.0%} "
                 f"over a year).")
+
+    if "btc_gold" in ind:
+        bgd = ind["btc_gold"]
+        fig = go.Figure()
+        fig.add_trace(line(bgd.index, bgd, "BTC in ounces of gold", YELLOW, hover="%{y:,.1f} oz"))
+        style(fig, log=True, ytitle="ounces of gold per BTC")
+        pts = [(f"{pd.Timestamp(x):%b %Y} {'top' if x in PEAKS else 'low'}", at(bgd, x)) for x in sorted(PEAKS[-2:] + BOTTOMS[-1:])
+               if pd.Timestamp(x) >= bgd.index[0]]
+        section("btcgold", "Bitcoin priced in gold",
+                "How many troy ounces of gold one BTC buys. Rising means Bitcoin is beating gold. Gold price: PAXG "
+                "(a token backed by one ounce of gold) on Kraken, weekly before the last two years.", fig,
+                f"Now {bgd.iloc[-1]:,.1f} oz" + ("; " + ", ".join(f"{a} {v:,.1f} oz" for a, v in pts) if pts else "")
+                + f" (data from {bgd.index[0]:%b %Y}).")
 
     # ===== On-chain =====
     group("onchain", "On-chain", "What holders paid for their coins, and how much of the market is in profit.")
@@ -1407,6 +1451,26 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
                 "Data: alternative.me.", fig,
                 f"Now {int(fng['value'].iloc[-1])} ({fng['value_classification'].iloc[-1]}); 30-day average "
                 f"{f.rolling(30).mean().iloc[-1]:.0f}.")
+    if "ssr" in ind:
+        ssr = ind["ssr"]
+        fig = go.Figure()
+        fig.add_trace(line(ssr.index, ssr, "Stablecoin supply ratio", AQUA, hover="%{y:.1f}"))
+        style(fig, log=True, ytitle="BTC value / stablecoin supply")
+        pts = [(f"{pd.Timestamp(x):%b %Y}", at(ssr, x)) for x in sorted(PEAKS[-2:] + BOTTOMS[-2:]) if pd.Timestamp(x) >= ssr.index[0]]
+        section("ssr", "Stablecoin supply ratio",
+                "Bitcoin's market value divided by all stablecoins in circulation. Low means a lot of dry powder relative "
+                "to Bitcoin, which has come near cycle lows; high means little left to buy with. Data: DefiLlama, Coin Metrics.",
+                fig, f"Now {ssr.iloc[-1]:.1f}; " + ", ".join(f"{a} {v:.1f}" for a, v in pts) + ".")
+    if dvol is not None and "dvol" in dvol:
+        dv = dvol["dvol"].dropna()
+        fig = go.Figure()
+        fig.add_trace(line(dv.index, dv, "DVOL", MAGENTA, hover="%{y:.0f}"))
+        style(fig, ytitle="annualised %")
+        section("dvol", "Options implied volatility (DVOL)",
+                "Deribit's 30-day implied volatility index for BTC, the crypto equivalent of the VIX. Spikes come with "
+                "panics; very low readings often come before big moves either way. Data: Deribit.", fig,
+                f"Now {dv.iloc[-1]:.0f}; 1-year range {dv[dv.index[-1] - pd.Timedelta(days=365):].min():.0f}-"
+                f"{dv[dv.index[-1] - pd.Timedelta(days=365):].max():.0f}.")
     if macro is not None and {"WALCL", "RRPONTSYD", "WTREGEN"} <= set(macro.columns):
         m = macro.asfreq("D").ffill()
         nl = (m["WALCL"] / 1000 - m["RRPONTSYD"] - m["WTREGEN"] / 1000).dropna()
@@ -1443,33 +1507,45 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
                 f"Last week ${vw['vol'].iloc[-1] / 1e9:,.0f}bn vs average ${vw['avg52'].iloc[-1] / 1e9:,.0f}bn.")
 
     # Leverage: BGeometrics funding rate and futures open interest (4 years of history on the free plan).
-    if bg is not None and {"funding_rate", "oi_futures"} & set(bg.columns):
-        fig = two_rows((0.5, 0.5))
-        if "funding_rate" in bg:
-            fr = bg["funding_rate"].dropna()
-            fig.add_trace(go.Scatter(x=fr.index, y=fr, mode="lines", name="Daily", line=dict(color=ORANGE, width=1),
-                                     opacity=0.45, hovertemplate="Funding: %{y:.3%}<extra></extra>"), row=1, col=1)
-            fig.add_trace(line(fr.index, fr.rolling(30).mean(), "Funding per 8h, 30-day avg", ORANGE, hover="%{y:.3%}"), row=1, col=1)
-        if "oi_futures" in bg:
-            oi = bg["oi_futures"].dropna()
-            sc_ = 1e9 if oi.median() > 1e7 else 1
-            fig.add_trace(line(oi.index, oi / sc_, "Futures open interest" + (" ($bn)" if sc_ > 1 else ""), BLUE,
-                               hover="%{y:,.1f}"), row=2, col=1)
-        style(fig, height=440)
+    if lev:
+        rows_ = [("funding", 0.36)] + ([("oi", 0.32)] if lev.get("oi") is not None else []) + \
+                ([("liq", 0.32)] if lev.get("liq_long") is not None else [])
+        hts = [h for _, h in rows_]
+        fig = make_subplots(rows=len(rows_), cols=1, shared_xaxes=True, vertical_spacing=0.05,
+                            row_heights=[h / sum(hts) for h in hts])
+        fr = lev["funding"]
+        fig.add_trace(go.Scatter(x=fr.index, y=fr, mode="lines", name="Funding, daily", line=dict(color=ORANGE, width=1),
+                                 opacity=0.4, hovertemplate="Funding: %{y:.3%}<extra></extra>"), row=1, col=1)
+        fig.add_trace(line(fr.index, fr.rolling(30).mean(), "Funding per 8h, 30-day avg", ORANGE, hover="%{y:.3%}"), row=1, col=1)
         fig.update_yaxes(tickformat=".2%", row=1, col=1)
         hline(fig, 0, row=1)
+        r_ = 1
+        if lev.get("oi") is not None:
+            r_ += 1
+            oi = lev["oi"]
+            fig.add_trace(line(oi.index, oi / 1e9, "Open interest ($bn)", BLUE, hover="$%{y:,.1f}bn"), row=r_, col=1)
+        if lev.get("liq_long") is not None:
+            r_ += 1
+            ll = lev["liq_long"].resample("W-SUN").sum() / 1e9
+            ls = lev["liq_short"].resample("W-SUN").sum() / 1e9 if lev.get("liq_short") is not None else None
+            fig.add_trace(go.Bar(x=ll.index, y=ll, name="Longs liquidated ($bn/week)", marker=dict(color=RED, line=dict(width=0)),
+                                 hovertemplate="Longs liquidated: $%{y:,.2f}bn<extra></extra>"), row=r_, col=1)
+            if ls is not None:
+                fig.add_trace(go.Bar(x=ls.index, y=-ls, name="Shorts liquidated (below 0)", marker=dict(color=GREEN, line=dict(width=0)),
+                                     hovertemplate="Shorts liquidated: $%{y:,.2f}bn<extra></extra>"), row=r_, col=1)
+        style(fig, height=200 + 150 * len(rows_))
+        fig.update_layout(barmode="relative", bargap=0)
         pk_ = pd.Timestamp(PEAKS[-1])
-        txt = []
-        if "funding_rate" in bg:
-            txt.append(f"funding {fr.rolling(30).mean().iloc[-1]:.3%} per 8h, 30-day avg (at the 2025 top "
-                       f"{at(fr.rolling(30).mean(), pk_):.3%})")
-        if "oi_futures" in bg:
-            txt.append(f"open interest {oi.iloc[-1] / sc_:,.1f}{'bn' if sc_ > 1 else ''} (at the 2025 top {at(oi, pk_) / sc_:,.1f}"
-                       f"{'bn' if sc_ > 1 else ''})")
-        section("leverage", "Leverage: funding rate and open interest",
+        f30 = fr.rolling(30).mean()
+        txt = [f"funding {f30.iloc[-1]:.3%} per 8h, 30-day avg (2025 top {at(f30, pk_):.3%}"
+               + (f", 2021 top {at(f30, pd.Timestamp(PEAKS[-2])):.3%}" if fr.index[0] < pd.Timestamp(PEAKS[-2]) else "") + ")"]
+        if lev.get("oi") is not None:
+            txt.append(f"open interest ${oi.iloc[-1] / 1e9:,.1f}bn (2025 top ${at(oi, pk_) / 1e9:,.1f}bn)")
+        section("leverage", "Leverage: funding, open interest and liquidations",
                 "Funding rate: what long futures traders pay shorts; high and rising means crowded leverage, typical of "
                 "blow-offs, and deeply negative readings come with capitulation. Open interest: money in BTC futures. "
-                "Data: BGeometrics (last 4 years on the free plan).", fig, "Now: " + "; ".join(txt) + ".")
+                "Liquidations: forced closes by week; long wipe-outs mark capitulation. Data: " + lev["src"] + ".",
+                fig, "Now: " + "; ".join(txt) + f" (from {fr.index[0]:%b %Y}).")
     # Spot ETFs vs new supply: does the halving still matter to flows?
     if bg is not None and "etf_btc_total" in bg and bg["etf_btc_total"].notna().any():
         etf = bg["etf_btc_total"].dropna()
@@ -1566,6 +1642,10 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
     src.append(("CryptoQuant (free plan, collected, not shown)" if not CQ_PUBLIC else "CryptoQuant (free plan)",
                 str(cq.index.max().date()) if cq is not None and not cq.empty
                 else ("n/a: " + str(cqs.get("error", ""))[:60] if cqs else "n/a")))
+    for lab, key_ in (("Coinalyze (funding, OI, liquidations)", "coinalyze"), ("Kraken PAXG (gold)", "gold_paxg"),
+                      ("DefiLlama (stablecoins)", "stablecoins_defillama"), ("Deribit (DVOL)", "dvol_deribit")):
+        v = status.get(key_, {})
+        src.append((lab, v.get("last_date") or ("n/a: " + str(v.get("error", ""))[:60] if v else "n/a")))
     src.append(("alternative.me Fear & Greed", status.get("fear_greed", {}).get("last_date", "n/a")))
     fred = [v.get("last_date") for k, v in status.items() if k.startswith("fred_") and isinstance(v, dict) and v.get("ok")]
     src.append(("FRED macro", f"{min(fred)} to {max(fred)}" if fred else "n/a"))
@@ -1665,6 +1745,9 @@ footer {{ color:{TEXT2}; font-size:12px; border-top:1px solid #2a2a2a; margin-to
 supply in profit, NUPL, holder cost bases, terminal price, dominance, stablecoin supply, short-term holder SOPR, funding
 rate, futures open interest and spot ETF holdings: <a href="https://bgeometrics.com/">BGeometrics</a> (free tier, personal non-commercial use);
 Fear &amp; Greed Index: <a href="https://alternative.me/crypto/fear-and-greed-index/">alternative.me</a>;
+funding, open interest and liquidations: <a href="https://coinalyze.net/">Coinalyze</a>; stablecoin supply:
+<a href="https://defillama.com/stablecoins">DefiLlama</a>; implied volatility: <a href="https://www.deribit.com/">Deribit</a> DVOL;
+gold: PAXG on Kraken;
 {'funding rate, open interest and Coinbase premium: <a href="https://cryptoquant.com/">CryptoQuant</a> (free plan, personal use);' if CQ_PUBLIC else ''}
 macro and S&amp;P 500: <a href="https://fred.stlouisfed.org/">FRED, Federal Reserve Bank of St. Louis</a>.
 Scores, power-law bands and liquidity gauge are this dashboard's own formulas.</footer>

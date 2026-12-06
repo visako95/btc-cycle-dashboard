@@ -278,13 +278,16 @@ def fetch_coinalyze():
     mk = requests.get(COINALYZE.format("future-markets"), headers=hdr, timeout=40).json()
     pick = []
     for name in CZ_EXCHANGES:
-        cands = [m for m in mk if exch.get(m.get("exchange")) == name and m.get("base_asset") == "BTC"
+        cands = [m for m in mk if str(exch.get(m.get("exchange"), "")).lower() == name.lower() and m.get("base_asset") == "BTC"
                  and m.get("is_perpetual") and str(m.get("quote_asset", "")).upper() in ("USDT", "USD", "USDC")]
         cands.sort(key=lambda m: (str(m.get("quote_asset")).upper() != "USDT", m["symbol"]))
         pick += [m["symbol"] for m in cands[:2]]
     pick = pick[:CZ_MAX_SYMBOLS]
     if not pick:
         raise RuntimeError(f"no BTC perpetuals found (exchanges: {list(exch.values())[:12]})")
+    same = sorted(pick) == sorted(meta.get("symbols", []))
+    if not same:
+        old = pd.DataFrame()  # new set of contracts: rebuild the whole history so the sums stay consistent
     since = (old.index.max() - pd.Timedelta(days=10)) if not old.empty else pd.Timestamp("2016-01-01")
     params = {"symbols": ",".join(pick), "interval": "daily", "from": int(since.timestamp()), "to": int(now.timestamp())}
     report, per = {}, {}
@@ -331,7 +334,7 @@ def fetch_coinalyze():
         merged = new.combine_first(old) if not old.empty else new
         merged.index.name = "date"
         merged.to_csv(out)
-        meta_f.write_text(json.dumps({"fetched_utc": now.isoformat()}))
+        meta_f.write_text(json.dumps({"fetched_utc": now.isoformat(), "symbols": pick}))
     status["coinalyze"] = {"ok": bool(cols), "symbols": pick, "endpoints": report,
                            "first": str(pd.DataFrame(cols).index.min().date()) if cols else None,
                            "last_date": str(pd.DataFrame(cols).index.max().date()) if cols else None}
