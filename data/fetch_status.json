@@ -86,18 +86,25 @@
     "first": "2021-03-24",
     "last_date": "2026-12-06"
   },
+  "ohlc_bitstamp": {
+    "ok": true,
+    "calls": 6,
+    "first": "2011-08-18",
+    "last_date": "2026-12-06",
+    "rows": 5590
+  },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 4h ago",
+    "skipped": "fetched 6h ago",
     "rows": 2511,
     "first": "2020-01-21",
     "last_date": "2026-12-05"
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 6h ago (credit guard)",
+    "skipped": "fetched 8h ago (credit guard)",
     "last_date": "2026-12-05",
     "rows": 30
   },
-  "fetched_utc": "2026-12-06 20:24"
+  "fetched_utc": "2026-12-06 22:36"
 }
