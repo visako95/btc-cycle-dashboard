@@ -281,7 +281,7 @@ def signals(ind, bg, fng):
         if "sth_sopr" in bg:
             defs.append(("Short-term holder SOPR (30-day)", bg["sth_sopr"].rolling(30, min_periods=20).mean(), "{:.3f}", True))
         if "funding_rate" in bg:
-            defs.append(("Funding rate (30-day)", bg["funding_rate"].rolling(30, min_periods=20).mean(), "{:.4f}", True))
+            defs.append(("Funding rate per 8h (30-day)", bg["funding_rate"].rolling(30, min_periods=20).mean(), "{:.3%}", True))
     if fng is not None:
         defs.append(("Fear & Greed (30-day avg)", fng["value"].astype(float).rolling(30).mean(), "{:.0f}", True))
     rows = []
@@ -1148,8 +1148,8 @@ monthly amounts; never average down with borrowed money.</td></tr>
                      ", ".join("n/a" if np.isnan(at(f30, t)) else f"{at(f30, t):.0f}" for t in tops)))
     if bg is not None and "funding_rate" in bg and bg["funding_rate"].notna().any():
         fr7 = bg["funding_rate"].dropna().rolling(7).mean()
-        brow.append(("Funding rate, 7-day avg", f"{fr7.iloc[-1]:.4f}",
-                     ", ".join("n/a" if t < fr7.index[0] else f"{at(fr7, t):.4f}" for t in tops)))
+        brow.append(("Funding rate per 8h, 7-day avg", f"{fr7.iloc[-1]:.3%}",
+                     ", ".join("n/a" if t < fr7.index[0] else f"{at(fr7, t):.3%}" for t in tops)))
     elif CQ_PUBLIC and cq is not None and not cq.empty and "cq_funding_funding_rates" in cq:
         fr7 = cq["cq_funding_funding_rates"].dropna().rolling(7).mean()
         brow.append(("Funding rate, 7-day avg (CryptoQuant)", f"{fr7.iloc[-1]:.4f}", "history builds from Dec 2026"))
@@ -1448,20 +1448,21 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
         if "funding_rate" in bg:
             fr = bg["funding_rate"].dropna()
             fig.add_trace(go.Scatter(x=fr.index, y=fr, mode="lines", name="Daily", line=dict(color=ORANGE, width=1),
-                                     opacity=0.45, hovertemplate="Funding: %{y:.4f}<extra></extra>"), row=1, col=1)
-            fig.add_trace(line(fr.index, fr.rolling(30).mean(), "Funding, 30-day avg", ORANGE, hover="%{y:.4f}"), row=1, col=1)
+                                     opacity=0.45, hovertemplate="Funding: %{y:.3%}<extra></extra>"), row=1, col=1)
+            fig.add_trace(line(fr.index, fr.rolling(30).mean(), "Funding per 8h, 30-day avg", ORANGE, hover="%{y:.3%}"), row=1, col=1)
         if "oi_futures" in bg:
             oi = bg["oi_futures"].dropna()
             sc_ = 1e9 if oi.median() > 1e7 else 1
             fig.add_trace(line(oi.index, oi / sc_, "Futures open interest" + (" ($bn)" if sc_ > 1 else ""), BLUE,
                                hover="%{y:,.1f}"), row=2, col=1)
         style(fig, height=440)
+        fig.update_yaxes(tickformat=".2%", row=1, col=1)
         hline(fig, 0, row=1)
         pk_ = pd.Timestamp(PEAKS[-1])
         txt = []
         if "funding_rate" in bg:
-            txt.append(f"funding 30-day avg {fr.rolling(30).mean().iloc[-1]:.4f} (at the 2025 top "
-                       f"{at(fr.rolling(30).mean(), pk_):.4f})")
+            txt.append(f"funding {fr.rolling(30).mean().iloc[-1]:.3%} per 8h, 30-day avg (at the 2025 top "
+                       f"{at(fr.rolling(30).mean(), pk_):.3%})")
         if "oi_futures" in bg:
             txt.append(f"open interest {oi.iloc[-1] / sc_:,.1f}{'bn' if sc_ > 1 else ''} (at the 2025 top {at(oi, pk_) / sc_:,.1f}"
                        f"{'bn' if sc_ > 1 else ''})")
