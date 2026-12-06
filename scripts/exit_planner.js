@@ -190,7 +190,8 @@
     }
     $("xt-bt").innerHTML = h + "</tbody>";
     $("xt-bt-note").textContent = note + " Sales only count from day 365 to 535 after the halving, like your plan; " +
-      "anything unsold is sold the way your plan does (trend break after day 450, else day 535). Before Finnish tax.";
+      "anything unsold is sold the way your plan does (20% drop after a 2.2x reading, trend break after day 450, " +
+      "else day 535). Before Finnish tax.";
   }
 
   function draw() { drawControls(); drawHelper(); drawSummary(); drawTable(); drawBands(); drawReplay(); }

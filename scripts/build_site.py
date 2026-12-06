@@ -345,6 +345,7 @@ BUY_W0, BUY_W1 = 850, 1060          # re-entry window: days after the halving be
 # Sell day = average day of the last three tops after their halving (525, 546, 534 -> 535).
 SELL_DAY = int(round(np.mean([(pd.Timestamp(pk) - pd.Timestamp(h)).days for h, pk in zip(HALVINGS[1:], PEAKS[2:])])))
 SELL_W0, SELL_W1, BREAK_FROM = 365, SELL_DAY, 450  # sell window opens at day 365; trend-break exit counts from 450
+NET_ARM, NET_DROP = 2.2, 0.20  # v3.1 near-miss net: armed at 2.2x the 20W average, sells the rest on a 20% drop
 
 
 def _when(cond, start, end, latest, last):
@@ -358,10 +359,32 @@ def _when(cond, start, end, latest, last):
     return False, latest, ""
 
 
+def near_miss_net(ind, halving):
+    """v3.1 near-miss net (06 Dec 2026): inside the sell window, once price reaches NET_ARM x its 20-week average,
+    everything left sells on the first daily close NET_DROP below the highest close since. Covers a blow-off that
+    tops just short of the 2.5x/3.1x steps. Returns the state for this halving's window."""
+    p, ext, last = ind["price"], ind["ext20w"], ind["last"]
+    h = pd.Timestamp(halving)
+    w0, w1 = h + pd.Timedelta(days=SELL_W0), h + pd.Timedelta(days=SELL_DAY)
+    e = ext[w0:min(w1, last)]
+    hit = e[e >= NET_ARM]
+    out = dict(armed=False, armed_on=None, high=None, stop=None, fire=None)
+    if hit.empty:
+        return out
+    a = hit.index[0]
+    px = p[a:min(w1, last)]
+    hi = px.cummax()
+    fired = px[px <= (1 - NET_DROP) * hi]
+    out.update(armed=True, armed_on=a, high=float(hi.iloc[-1]), stop=float((1 - NET_DROP) * hi.iloc[-1]),
+               fire=fired.index[0] if len(fired) else None)
+    return out
+
+
 def exit_steps(ind, halving):
-    """Sell plan v3 (06 Dec 2026): 50% when price reaches 2.5x its 20-week average, 50% at 3.1x (blow-off steps,
+    """Sell plan v3.1 (06 Dec 2026): 50% when price reaches 2.5x its 20-week average, 50% at 3.1x (blow-off steps,
     from day 365). Whatever has not sold by day SELL_DAY sells that day. A weekly close below the 20W SMA and
-    21W EMA after day 450 sells everything left (early-top safety net)."""
+    21W EMA after day 450 sells everything left (early-top safety net). Near-miss net: after a 2.2x reading in the
+    window, a close 20% below the highest close since sells everything left."""
     p, ext, last = ind["price"], ind["ext20w"], ind["last"]
     h = pd.Timestamp(halving)
     day = lambda k: h + pd.Timedelta(days=k)  # noqa: E731
@@ -370,13 +393,23 @@ def exit_steps(ind, halving):
     brk = ((wk["close"] < wk["sma20w"]) & (wk["close"] < wk["ema21w"])).reindex(p.index, fill_value=False)
     brk = brk & (brk.index >= day(BREAK_FROM))
     sd = day(SELL_DAY)
+    nm = near_miss_net(ind, h)
+    net = pd.Series(False, index=p.index)
+    if nm["fire"] is not None:
+        net.loc[nm["fire"]:] = True
     out = []
     for i, thr in enumerate((BUBBLE_1, BUBBLE_2), start=1):
         blow = (ext >= thr).reindex(p.index, fill_value=False)
-        fired, when, why = _when(blow | brk, day(SELL_W0), sd, sd, last)
+        fired, when, why = _when(blow | brk | net, day(SELL_W0), sd, sd, last)
+        via = ""
+        if fired and why == "trigger":
+            via = (f"{thr}x blow-off level" if bool(blow.get(when, False)) else
+                   "20% drop after a 2.2x reading" if bool(net.get(when, False)) else "weekly trend break")
         out.append(dict(id=f"sell3-{h.year}-{i}", side="sell", step=i, share=50, opens=day(SELL_W0), latest=sd,
-                        trigger=f"Price reaches {thr}x its 20-week average (or the weekly trend breaks after day {BREAK_FROM})",
-                        level=thr * avg20, fired=fired, when=when, why=why))
+                        trigger=(f"Price reaches {thr}x its 20-week average (or, for whatever is left: a close "
+                                 f"{NET_DROP:.0%} below the high after a {NET_ARM}x reading, or a weekly trend break "
+                                 f"after day {BREAK_FROM})"),
+                        level=thr * avg20, fired=fired, when=when, why=why, via=via))
     for st in out:
         st["price"] = at(p, st["when"]) if st["fired"] else None
     return out
@@ -887,8 +920,9 @@ def exit_planner(ind, btc, macro, low_v):
         sc = ind["score"].reindex(days).ffill()
         brk = bmsb_break(ind, h + pd.Timedelta(days=BREAK_FROM))
         bdate = h + pd.Timedelta(days=SELL_DAY)
-        if brk is not None and brk < bdate:
-            bdate = brk
+        for alt in (brk, near_miss_net(ind, h)["fire"]):
+            if alt is not None and alt < bdate:
+                bdate = alt
         yr = pd.Timestamp(pk).year
         if cl.isna().any() or yr not in v3:
             continue
@@ -1055,7 +1089,8 @@ def build():
     sl = nxt_sell
     timing = f"""<div class="tablewrap"><table class="plan timing"><thead><tr><th>Next cycle</th><th>Past cycles point to</th><th>The plan acts</th></tr></thead><tbody>
 <tr><td><b>Top</b></td><td>{t0:%d %b} to {t1:%d %b %Y}<br><span class="dim">{fmt(cw["top_d"])} days after the last three halvings</span></td>
-<td>50% at {BUBBLE_1}x and 50% at {BUBBLE_2}x the 20-week average; anything unsold goes on {sl[-1]["latest"]:%d %b %Y} (day {SELL_DAY})</td></tr>
+<td>50% at {BUBBLE_1}x and 50% at {BUBBLE_2}x the 20-week average; after a {NET_ARM}x reading, a {NET_DROP:.0%} drop
+sells the rest; anything unsold goes on {sl[-1]["latest"]:%d %b %Y} (day {SELL_DAY})</td></tr>
 <tr><td><b>Low</b></td><td>{l0:%d %b} to {l1:%d %b %Y}<br><span class="dim">{fmt(cw["lag"])} days after the last three tops</span></td>
 <td>Buys on triggers from {nxt_buy[0]["opens"]:%b %Y}; anything unbought on {nxt_buy[-1]["latest"]:%d %b %Y}</td></tr>
 </tbody></table></div>
@@ -1068,6 +1103,10 @@ the plan's main action; the buy-back last date is only a backstop.</p>"""
     mode_banner = (f'<p class="verdict{"" if mon["mode"] == "intact" else " alarm"}">Cycle-break monitor: '
                    f'{MODE_TEXT[mon["mode"]]} ({mon["breaks"]} broken, {mon["watch"]} on watch of {mon["tests"]} tests; '
                    '<a href="#monitor">details</a>)</p>')
+    nm_next = near_miss_net(ind, nh)
+    net_txt = (f"Armed on {nm_next['armed_on']:%d %b %Y}: sells the rest at or below {usd(nm_next['stop'])} "
+               f"({NET_DROP:.0%} under the high of {usd(nm_next['high'])})." if nm_next["armed"] and nm_next["fire"] is None
+               else f"Fired on {nm_next['fire']:%d %b %Y}." if nm_next["fire"] is not None else "Not armed.")
     plan_html = f"""<section id="plan-top">
 <p class="verdict plan">Rule of the plan: when a step's trigger hits <b>or</b> its latest date arrives, act on that
 step. No waiting for a better price. You get an email for each step.</p>
@@ -1080,7 +1119,9 @@ step. No waiting for a better price. You get an email for each step.</p>
 <p class="how">Half sells if price reaches {BUBBLE_1}x its 20-week average and half at {BUBBLE_2}x, from
 {nxt_open:%b %Y}. Whatever is left sells on day {SELL_DAY} (~{nxt_sell[-1]["latest"]:%d %b %Y}), the average of the last
 three tops ({fmt(cw["top_d"])} days after their halvings). A weekly trend break after day {BREAK_FROM} sells everything
-left, in case the top comes early (2013 topped on day 371). {ext_txt}
+left, in case the top comes early (2013 topped on day 371). Near-miss net (rule v3.1): once price reaches
+{NET_ARM}x its 20-week average inside the window, a daily close {NET_DROP:.0%} below the highest close since sells
+everything left, in case a blow-off tops just short of {BUBBLE_1}x. {net_txt} {ext_txt}
 A price target may bring a step forward, never hold it back.</p>
 {plan_table(nxt_sell)}
 <h3>Then: buy back at the following bear market low (25% x 4 of the cash)</h3>
@@ -1278,8 +1319,9 @@ monthly amounts; never average down with borrowed money.</td></tr>
     wins = [x for _, _, x in trades if x > 0]
     losses = [x for _, _, x in trades if x <= 0]
     state_txt = ("Blow-off under way" if ex.iloc[-1] >= BLOWOFF else "Heating up" if ex.iloc[-1] >= 1.6 else "No blow-off")
-    act = (f"Inside the sell window: 50% sells at {BUBBLE_1}x and 50% at {BUBBLE_2}x; anything left goes on day "
-           f"{SELL_DAY} or on a trend break." if in_win else
+    act = (f"Inside the sell window: 50% sells at {BUBBLE_1}x and 50% at {BUBBLE_2}x; after a {NET_ARM}x reading a "
+           f"{NET_DROP:.0%} drop from the high sells the rest; anything left goes on day {SELL_DAY} or on a trend break."
+           if in_win else
            f"Outside the sell window: hold, don't trade it. Trimming past blow-offs outside the window and buying back at "
            f"the 20-week average gained BTC in {len(wins)} of {len(trades)} tests (+{min(wins):.0%} to +{max(wins):.0%}) "
            f"and lost in {len(losses)} ({max(losses):.0%} to {min(losses):.0%}), before Finnish tax on each sale.")
@@ -1719,6 +1761,9 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
     plan_state = {"date": str(last.date()), "price": float(p.iloc[-1]), "score": round(sc, 3),
                   "zone": "low" if sc <= LOW_ZONE else "top" if sc >= TOP_ZONE else "mid",
                   "next_halving": str(nh.date()), "steps": [ser(st) for st in cur_buy + nxt_sell + nxt_buy],
+                  "net": {"id": f"net-{nh.year}", "armed": nm_next["armed"], "fired": nm_next["fire"] is not None,
+                          "armed_on": str(nm_next["armed_on"].date()) if nm_next["armed_on"] is not None else None,
+                          "high": nm_next["high"], "stop": nm_next["stop"], "arm": NET_ARM, "drop": NET_DROP},
                   "monitor": {"mode": mon["mode"], "breaks": mon["breaks"], "watch": mon["watch"], "tests": {r["id"]: {"status": r["status"], "name": r["name"], "now": r["now"],
                                                           "rule": r["rule"]} for r in mon_rows}}}
     SITE.mkdir(exist_ok=True)

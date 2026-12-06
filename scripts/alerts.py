@@ -69,8 +69,9 @@ def main():
                 action = ("⚠️ **Cycle-break mode is ON**: the date alone no longer acts. Do NOT act on this step until "
                           "its trigger hits; check the cycle-break monitor on the dashboard." if hold else
                           "The rule was set in advance: act on this step now, without waiting for a better price.")
+                via = f", {st['via']}" if st.get("via") else ""
                 body = (f"@{owner} **{verb} {st['share']}% {of_what}.**\n\n"
-                        f"- Step {st['step']}: {st['trigger']}\n- Fired: {st['when']} ({how})\n"
+                        f"- Step {st['step']}: {st['trigger']}\n- Fired: {st['when']} ({how}{via})\n"
                         f"- Price then: {money(st['price'])}\n\n"
                         f"{action} Spot only, no leverage. Close this issue when done.\n\n"
                         f"Dashboard: {site}")
@@ -86,6 +87,14 @@ def main():
                             f"({st['trigger']}, today ≈ {money(st.get('level'))}) doesn't hit first, you {verb.lower()} on "
                             f"that date.\n\nDashboard: {site}")
                     events.append((key, f"⏰ {left} days to {verb.lower()} step {st['step']} deadline ({st['latest']})", body))
+        net = plan.get("net") or {}
+        if net.get("armed") and not net.get("fired") and net["id"] not in state["notified"]:
+            body = (f"@{owner} **Near-miss net armed (sell rule v3.1).** BTC reached {net['arm']}x its 20-week average "
+                    f"on {net['armed_on']}. From now on, if BTC closes at or below **{money(net['stop'])}** "
+                    f"({net['drop']:.0%} under the highest close since, {money(net['high'])}), sell everything not yet "
+                    f"sold. The stop level rises as the high rises; the dashboard shows the current level. The "
+                    f"2.5x and 3.1x steps still act first if they come.\n\nSpot only, no leverage.\n\nDashboard: {site}")
+            events.append((net["id"], f"🟠 Near-miss net armed: sell the rest below {money(net['stop'])}", body))
         if plan["zone"] != state.get("zone"):
             names = {"low": "the past-low zone (where the last three cycle lows formed)",
                      "top": "the past-top zone (where the last three cycle tops formed)", "mid": "between past lows and tops"}
