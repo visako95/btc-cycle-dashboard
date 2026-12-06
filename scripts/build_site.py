@@ -177,6 +177,11 @@ def compute(btc):
         ind["iss"] = iss
         ind["puell"] = (iss / iss.rolling(365).mean()).dropna()
         ind["mined"] = (iss / btc["PriceUSD"]).dropna()  # BTC issued per day
+        if "CapMVRVCur" in btc:  # thermocap = all USD paid to miners (issuance only; fee data is paid on Coin Metrics)
+            thermo = btc["IssTotUSD"].fillna(0).cumsum()
+            mc_ = btc["CapMrktCurUSD"]
+            ind["mctc"] = (mc_ / thermo).dropna()["2011-01-01":]
+            ind["rctc"] = ((mc_ / btc["CapMVRVCur"]) / thermo).dropna()["2011-01-01":]
     if "volume_reported_spot_usd_1d" in btc and btc["volume_reported_spot_usd_1d"].notna().sum() > 400:
         v = btc["volume_reported_spot_usd_1d"].dropna().resample("W-SUN").sum()
         ind["volume_w"] = pd.DataFrame({"vol": v, "avg52": v.rolling(52).mean()})
@@ -271,7 +276,9 @@ def signals(ind, bg, fng):
             ("Drawdown from high", ind["drawdown"], "{:.0%}", True),
             ("Short-term bubble (price / 20W)", ind["ext20w"], "{:.2f}x", True),
             ("Power-law quantile", ind["qpos"], "{:.2f}", True),
-            ("Puell multiple", ind.get("puell"), "{:.2f}", True)]
+            ("Puell multiple", ind.get("puell"), "{:.2f}", True),
+            ("Market cap / thermocap", ind.get("mctc"), "{:.1f}", True),
+            ("Realised cap / thermocap", ind.get("rctc"), "{:.1f}", True)]
     if bg is not None:
         if "nupl" in bg:
             defs.append(("NUPL", bg["nupl"], "{:.2f}", True))
@@ -1338,6 +1345,20 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
         section("puell", "Puell multiple",
                 "Daily miner issuance in USD against its 1-year average. Low readings mean miners are under pressure, "
                 "which has lined up with cycle lows.", fig, f"Now {pu.iloc[-1]:.2f}.")
+
+    if "mctc" in ind:
+        fig = two_rows((0.5, 0.5))
+        fig.add_trace(line(thin(ind["mctc"]).index, thin(ind["mctc"]), "Market cap / thermocap", ORANGE, hover="%{y:.1f}"), row=1, col=1)
+        fig.add_trace(line(thin(ind["rctc"]).index, thin(ind["rctc"]), "Realised cap / thermocap", AQUA, hover="%{y:.1f}"), row=2, col=1)
+        style(fig, height=440)
+        fig.update_yaxes(type="log", row=1, col=1)
+        fig.update_yaxes(type="log", row=2, col=1)
+        lo_ = ", ".join(f"{at(ind['mctc'], x):.1f}" for x in BOTTOMS[1:])
+        section("thermocap", "Market value against miner revenue (thermocap)",
+                "Thermocap is every dollar ever paid to miners (block rewards; fees are left out because Coin Metrics no "
+                "longer gives them free). Top: market cap / thermocap. Bottom: realised cap / thermocap. Both have made "
+                f"higher lows each cycle (market cap / thermocap at lows: {lo_}), so compare with the trend, not a fixed level.",
+                fig, f"Now {ind['mctc'].iloc[-1]:.1f} and {ind['rctc'].iloc[-1]:.1f}.")
 
     # ===== Cycle timing =====
     group("timing", "Cycle timing", "How this cycle compares with past ones. Colours mark the cycle top each line "
