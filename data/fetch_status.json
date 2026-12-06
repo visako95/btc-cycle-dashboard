@@ -64,37 +64,15 @@
   "bgeometrics": {
     "ok": true,
     "metrics_ok": [
-      "etf-btc-total",
-      "etf-flow-btc",
-      "open-interest-futures",
-      "sth-sopr"
+      "funding-rate"
     ],
-    "metrics_failed": [
-      "funding-rate: unconverted data remains when parsing with format \"%Y-%m-%d %H:%M:%S\": \".001\", at position 4050. You might want to try:\n    - passing `format` if your strings have a consistent format;\n    - passing `"
-    ],
-    "calls_made": 5,
-    "calls_today": 11,
+    "metrics_failed": [],
+    "calls_made": 1,
+    "calls_today": 12,
     "fields": [
-      "etf_btc_total",
-      "etf_flow_btc",
-      "oi_futures",
-      "oi_futures__bitfinex",
-      "oi_futures__bitget",
-      "oi_futures__bitmex",
-      "oi_futures__bybit",
-      "oi_futures__cryptoCom",
-      "oi_futures__deltaExchange",
-      "oi_futures__deribit",
-      "oi_futures__dydx",
-      "oi_futures__gateIo",
-      "oi_futures__huobi",
-      "oi_futures__kraken",
-      "oi_futures__kucoin",
-      "oi_futures__okx",
-      "oi_futures__openInterestFutures",
-      "sth_sopr"
+      "funding_rate"
     ],
-    "last_date": "2026-12-04"
+    "last_date": "2026-11-28"
   },
   "cryptoquant": {
     "ok": true,
@@ -102,5 +80,5 @@
     "last_date": "2026-12-05",
     "rows": 30
   },
-  "fetched_utc": "2026-12-06 15:25"
+  "fetched_utc": "2026-12-06 15:28"
 }
