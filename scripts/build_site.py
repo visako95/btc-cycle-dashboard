@@ -1,4 +1,5 @@
-"""Build the dashboard: read data/*.csv, compute indicators, write site/index.html."""
+"""Build the dashboard: read data/*.csv (and cache/ for licensed data), compute
+indicators, write site/index.html."""
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,33 +25,49 @@ BLUE, ORANGE, AQUA, YELLOW, MAGENTA = SERIES
 RED, GREEN = "#eb6263", "#0aac23"
 
 TZ = ZoneInfo("Europe/Helsinki")
-LOG_TICKS = [m * 10.0 ** e for e in range(-3, 8) for m in (1, 2, 5)]
-LOG_TEXT = [f"{v / 1e6:g}M" if v >= 1e6 else f"{v / 1e3:g}k" if v >= 1e3 else f"{v:g}" for v in LOG_TICKS]
 G0 = pd.Timestamp(GENESIS)
+def _fmt(v):
+    return f"{v / 1e6:g}M" if v >= 1e6 else f"{v / 1e3:g}k" if v >= 1e3 else f"{v:g}"
+
+
+LOG_TICKS = [m * 10.0 ** e for e in range(-3, 8) for m in (1, 2, 5)]
+LOG_TEXT = [_fmt(v) for v in LOG_TICKS]
+LOG_TICKS_SPARSE = [10.0 ** e for e in range(-3, 8)]
+LOG_TEXT_SPARSE = [_fmt(v) for v in LOG_TICKS_SPARSE]
+
+
+def log_ticks(values):
+    """1-2-5 ticks for short ranges, powers of ten when the data spans many decades."""
+    v = np.asarray(pd.Series(np.ravel(values)).dropna(), dtype=float)
+    v = v[v > 0]
+    if len(v) and v.max() / v.min() > 10 ** 2.5:
+        return dict(tickvals=LOG_TICKS_SPARSE, ticktext=LOG_TEXT_SPARSE)
+    return dict(tickvals=LOG_TICKS, ticktext=LOG_TEXT)
+
+# Reference turning points used to judge "now" (last three cycles).
+REF_LOWS = BOTTOMS[-3:]
+REF_TOPS = PEAKS[-3:]
+LOW_ZONE, TOP_ZONE = 0.15, 0.50  # score bands: past lows read 0.08-0.10, past tops 0.61-0.74
 
 
 # ---------- data ----------
+def read(path):
+    return pd.read_csv(path, index_col="date", parse_dates=True).sort_index() if path.exists() else None
+
+
 def load():
-    btc = pd.read_csv(DATA / "btc.csv", index_col="date", parse_dates=True).sort_index()
+    btc = read(DATA / "btc.csv")
     btc = btc[~btc.index.duplicated(keep="last")].asfreq("D")
-    fng = macro = None
-    if (DATA / "fear_greed.csv").exists():
-        fng = pd.read_csv(DATA / "fear_greed.csv", index_col="date", parse_dates=True).sort_index()
-    if (DATA / "macro.csv").exists():
-        macro = pd.read_csv(DATA / "macro.csv", index_col="date", parse_dates=True).sort_index()
-    status = {}
-    if (DATA / "fetch_status.json").exists():
-        status = json.loads((DATA / "fetch_status.json").read_text())
-    bg = None
-    if (CACHE / "bgeometrics.csv").exists():
-        bg = pd.read_csv(CACHE / "bgeometrics.csv", index_col="date", parse_dates=True).sort_index()
-    return btc, fng, macro, status, bg
+    status = json.loads((DATA / "fetch_status.json").read_text()) if (DATA / "fetch_status.json").exists() else {}
+    return dict(btc=btc, fng=read(DATA / "fear_greed.csv"), macro=read(DATA / "macro.csv"),
+                bg=read(CACHE / "bgeometrics.csv"), lic=read(CACHE / "macro_licensed.csv"), status=status)
 
 
 def at(s, date):
     """Value on a date, or the nearest earlier value."""
     s = s.dropna()
-    return float(s[:pd.Timestamp(date)].iloc[-1])
+    s = s[:pd.Timestamp(date)]
+    return float(s.iloc[-1]) if len(s) else np.nan
 
 
 def exp_pct(s, minp=730):
@@ -64,60 +81,67 @@ def compute(btc):
     last = p.index[-1]
     ind = {"price": p, "last": last}
 
-    # Log regression (power law): log price against log days since genesis, fitted
-    # to all history. Bands sit 1 and 2 standard deviations of the fit's errors away.
-    lx_hist = np.log10((p.index - G0).days.values)
-    ind["fit"] = np.polyfit(lx_hist, np.log10(p.values), 1)
-    resid = pd.Series(np.log10(p.values) - np.polyval(ind["fit"], lx_hist), index=p.index)
-    ind["resid"], sd = resid, float(resid.std())
+    # Power-law fit: log price against log days since genesis, all history.
+    lx = np.log10((p.index - G0).days.values)
+    ind["fit"] = np.polyfit(lx, np.log10(p.values), 1)
+    resid = pd.Series(np.log10(p.values) - np.polyval(ind["fit"], lx), index=p.index)
+    sd = float(resid.std())
     ext = pd.date_range(p.index[0], last + pd.Timedelta(days=548), freq="D")
     fair = 10 ** np.polyval(ind["fit"], np.log10((ext - G0).days.values))
     ind["reg"] = pd.DataFrame({"fair": fair, "lo2": fair * 10 ** (-2 * sd), "lo1": fair * 10 ** (-sd),
                                "hi1": fair * 10 ** sd, "hi2": fair * 10 ** (2 * sd)}, index=ext)
+    ind["resid"] = resid
     ind["vs_fair"] = p / ind["reg"]["fair"].reindex(p.index) - 1
 
-    # Moving averages (weekly ones approximated as 7 x daily).
     ind["sma200d"] = p.rolling(200).mean()
     ind["sma50w"] = p.rolling(350).mean()
     ind["sma200w"] = p.rolling(1400).mean()
     ind["mayer"] = p / ind["sma200d"]
+    ind["vs_200w"] = p / ind["sma200w"] - 1
     w = p.resample("W-SUN").last()
     ind["weekly"] = pd.DataFrame({"close": w, "sma20w": w.rolling(20).mean(),
                                   "ema21w": w.ewm(span=21, adjust=False).mean()})
-
     ind["roi1y"] = p / p.shift(365)
     ind["ath"] = p.cummax()
     ind["drawdown"] = p / ind["ath"] - 1
 
-    # On-chain.
     if "CapMVRVCur" in btc and btc["CapMVRVCur"].notna().any():
         mvrv = btc["CapMVRVCur"].dropna()
         mcap = btc["CapMrktCurUSD"].reindex(mvrv.index)
         rcap = mcap / mvrv
         ind["mvrv"] = mvrv
         ind["realised"] = (btc["PriceUSD"] / btc["CapMVRVCur"]).dropna()
-        ind["mvrv_z"] = ((mcap - rcap) / mcap.expanding(min_periods=365).std()).dropna()
+        ind["mcap_sd"] = mcap.expanding(min_periods=365).std()
+        ind["mvrv_z"] = ((mcap - rcap) / ind["mcap_sd"]).dropna()
+        ind["supply"] = btc["SplyCur"].dropna()
     if "IssTotUSD" in btc and btc["IssTotUSD"].notna().any():
         iss = btc["IssTotUSD"].dropna()
+        ind["iss"] = iss
         ind["puell"] = (iss / iss.rolling(365).mean()).dropna()
     if "volume_reported_spot_usd_1d" in btc and btc["volume_reported_spot_usd_1d"].notna().sum() > 400:
         v = btc["volume_reported_spot_usd_1d"].dropna().resample("W-SUN").sum()
         ind["volume_w"] = pd.DataFrame({"vol": v, "avg52": v.rolling(52).mean()})
 
-    # Own cycle risk score: average of five readings, each ranked against all
-    # earlier history (0 = cheapest ever seen at that time, 1 = most expensive).
-    comps = {"Distance from fair value": exp_pct(resid),
-             "Mayer multiple": exp_pct(ind["mayer"]),
-             "1-year ROI": exp_pct(np.log(ind["roi1y"]))}
-    if "mvrv_z" in ind:
-        comps["MVRV Z-score"] = exp_pct(ind["mvrv_z"])
+    # Scores, ITC-style: each reading ranked against all earlier history (0-1),
+    # averaged within its category; overall = mean of the categories.
+    pp = pd.DataFrame({"Distance from fair value": exp_pct(resid), "Mayer multiple": exp_pct(ind["mayer"]),
+                       "1-year ROI": exp_pct(np.log(ind["roi1y"]))})
+    ind["price_parts"], ind["price_score"] = pp, pp.mean(axis=1).where(pp.notna().sum(axis=1) >= 2).dropna()
+    cp = {}
+    if "mvrv" in ind:
+        cp["MVRV"] = exp_pct(ind["mvrv"])
+        cp["MVRV Z-score"] = exp_pct(ind["mvrv_z"])
     if "puell" in ind:
-        comps["Puell multiple"] = exp_pct(ind["puell"])
-    cdf = pd.DataFrame(comps)
-    ind["risk_parts"] = cdf
-    ind["risk"] = cdf.mean(axis=1, skipna=True).where(cdf.notna().sum(axis=1) >= 3).dropna()
+        cp["Puell multiple"] = exp_pct(ind["puell"])
+    if cp:
+        cdf = pd.DataFrame(cp)
+        ind["chain_parts"], ind["chain_score"] = cdf, cdf.mean(axis=1).where(cdf.notna().sum(axis=1) >= 2).dropna()
+        both = pd.concat([ind["price_score"], ind["chain_score"]], axis=1)
+        ind["score"] = both.mean(axis=1).where(both.notna().all(axis=1)).dropna()
+        # Price runs a day ahead of on-chain data: carry the overall score forward on price alone for that day.
+    else:
+        ind["score"] = ind["price_score"]
 
-    # Current cycle position.
     pk = pd.Timestamp(PEAKS[-1])
     since = p[pk:]
     ind["cycle_low"] = (since.idxmin(), float(since.min()))
@@ -125,6 +149,81 @@ def compute(btc):
     ind["days_since_halving"] = (last - pd.Timestamp(HALVINGS[-1])).days
     ind["days_to_halving"] = (pd.Timestamp(NEXT_HALVING_EST) - last).days
     return ind
+
+
+def ladder(ind, btc):
+    """Today's BTC price at each overall-score level (all inputs move with price)."""
+    p = ind["price"]
+    last = p.index[-1]
+    hist = {"fair": ind["resid"].iloc[:-1].values, "mayer": ind["mayer"].dropna().iloc[:-1].values,
+            "roi": np.log(ind["roi1y"]).replace([np.inf, -np.inf], np.nan).dropna().iloc[:-1].values}
+    fairlog = np.polyval(ind["fit"], np.log10((last - G0).days))
+    sma = float(ind["sma200d"].iloc[-1])
+    p365 = at(p, last - pd.Timedelta(days=365))
+    grid = np.exp(np.linspace(np.log(p.iloc[-1] * 0.3), np.log(p.iloc[-1] * 3.5), 600))
+    pct = lambda h, v: (h <= v).mean()  # noqa: E731
+    price_s = np.array([np.mean([pct(hist["fair"], np.log10(g) - fairlog), pct(hist["mayer"], g / sma),
+                                 pct(hist["roi"], np.log(g / p365))]) for g in grid])
+    score = price_s
+    if "mvrv" in ind and "puell" in ind:
+        real = float(ind["realised"].iloc[-1])
+        sup = float(ind["supply"].iloc[-1])
+        sd = float(ind["mcap_sd"].dropna().iloc[-1])
+        iss_btc = float(ind["iss"].iloc[-1] / at(btc["PriceUSD"], ind["iss"].index[-1]))
+        iss_avg = float(ind["iss"].rolling(365).mean().iloc[-1])
+        hm, hz, hpu = (ind["mvrv"].iloc[:-1].values, ind["mvrv_z"].iloc[:-1].values,
+                       ind["puell"].iloc[:-1].values)
+        chain_s = np.array([np.mean([pct(hm, g / real), pct(hz, (g - real) * sup / sd),
+                                     pct(hpu, iss_btc * g / iss_avg)]) for g in grid])
+        score = (price_s + chain_s) / 2
+    rows = []
+    for lvl in (0.01, 0.02, 0.03, 0.05, 0.10, 0.15, 0.20, 0.30, 0.40, 0.50, 0.60):
+        hit = np.where(score >= lvl)[0]
+        if len(hit) and hit[0] > 0:
+            rows.append((lvl, float(grid[hit[0]])))
+    return rows
+
+
+def signals(ind, bg, fng):
+    """Each reading now versus its values at the last three cycle lows and tops."""
+    defs = [("Overall score", ind.get("score"), "{:.2f}", True),
+            ("Price score", ind.get("price_score"), "{:.2f}", True),
+            ("On-chain score", ind.get("chain_score"), "{:.2f}", True),
+            ("MVRV", ind.get("mvrv"), "{:.2f}", True),
+            ("MVRV Z-score", ind.get("mvrv_z"), "{:.2f}", True),
+            ("Mayer multiple", ind["mayer"], "{:.2f}", True),
+            ("1-year ROI", ind["roi1y"], "{:.2f}x", True),
+            ("Vs power-law fair value", ind["vs_fair"], "{:+.0%}", True),
+            ("Vs 200-week average", ind["vs_200w"], "{:+.0%}", True),
+            ("Drawdown from high", ind["drawdown"], "{:.0%}", True),
+            ("Puell multiple", ind.get("puell"), "{:.2f}", True)]
+    if bg is not None:
+        if "nupl" in bg:
+            defs.append(("NUPL", bg["nupl"], "{:.2f}", True))
+        if "supply_profit_pct" in bg:
+            defs.append(("Supply in profit", bg["supply_profit_pct"], "{:.0f}%", True))
+        if "stable_dom" in bg:
+            defs.append(("Stablecoin dominance", bg["stable_dom"], "{:.1f}%", False))
+    if fng is not None:
+        defs.append(("Fear & Greed (30-day avg)", fng["value"].astype(float).rolling(30).mean(), "{:.0f}", True))
+    rows = []
+    for name, s, fmt, up in defs:
+        if s is None or s.dropna().empty:
+            continue
+        s = s.dropna()
+        now = float(s.iloc[-1])
+        lows = [at(s, d) for d in REF_LOWS if pd.Timestamp(d) >= s.index[0]]
+        tops = [at(s, d) for d in REF_TOPS if pd.Timestamp(d) >= s.index[0]]
+        lows, tops = [v for v in lows if not np.isnan(v)], [v for v in tops if not np.isnan(v)]
+        zone = "mid"
+        if lows and ((up and now <= max(lows)) or (not up and now >= min(lows))):
+            zone = "low"
+        elif tops and ((up and now >= min(tops)) or (not up and now <= max(tops))):
+            zone = "top"
+        rng = lambda v: (fmt.format(min(v)) + ("<br>to " + fmt.format(max(v)) if len(v) > 1 else "")) if v else "n/a"  # noqa: E731
+        rows.append(dict(name=name, now=fmt.format(now), lows=rng(lows), tops=rng(tops), zone=zone,
+                         n_low=len(lows), asof=s.index[-1]))
+    return rows
 
 
 def overlays(p, anchors, ends, label_fmt="%b %Y", max_days=None):
@@ -138,8 +237,7 @@ def overlays(p, anchors, ends, label_fmt="%b %Y", max_days=None):
             seg = seg[:a + pd.Timedelta(days=max_days)]
         if seg.empty:
             continue
-        roi = seg / at(p, a)
-        out.append((a.strftime(label_fmt), (seg.index - a).days.values, roi.values))
+        out.append((a.strftime(label_fmt), (seg.index - a).days.values, (seg / at(p, a)).values))
     return out
 
 
@@ -157,12 +255,14 @@ def style(fig, height=360, log=False, ytitle=None, dates=True, yfmt=None):
     fig.update_yaxes(gridcolor=GRID, linecolor=GRID, zeroline=False, tickfont=dict(color=TEXT2),
                      title_font=dict(color=TEXT2, size=11))
     if log:
-        fig.update_yaxes(type="log", tickvals=LOG_TICKS, ticktext=LOG_TEXT)
+        ys = np.concatenate([np.asarray(t.y, dtype=float) for t in fig.data if getattr(t, "y", None) is not None]
+                            or [np.array([1.0])])
+        fig.update_yaxes(type="log", **log_ticks(ys))
     if ytitle:
         fig.update_yaxes(title_text=ytitle)
     if yfmt:
         fig.update_yaxes(tickformat=yfmt)
-    if dates:  # legend moves under the chart so it never collides with the 1Y/4Y/All buttons
+    if dates:  # legend under the chart so it never collides with the 1Y/4Y/All buttons
         fig.update_layout(legend=dict(y=-0.1, yanchor="top"), margin=dict(b=56))
         fig.update_layout(xaxis=dict(rangeselector=dict(
             buttons=[dict(count=1, label="1Y", step="year", stepmode="backward"),
@@ -174,8 +274,7 @@ def style(fig, height=360, log=False, ytitle=None, dates=True, yfmt=None):
 
 
 def line(x, y, name, color, width=2, dash=None, hover="%{y:,.0f}", **kw):
-    return go.Scatter(x=x, y=y, name=name, mode="lines",
-                      line=dict(color=color, width=width, dash=dash),
+    return go.Scatter(x=x, y=y, name=name, mode="lines", line=dict(color=color, width=width, dash=dash),
                       hovertemplate=f"{name}: {hover}<extra></extra>", **kw)
 
 
@@ -206,7 +305,6 @@ def cycle_overlay_fig(paths, ytitle, log=True, ref=1.0, height=360, xmax=None):
         cur = i == n - 1
         fig.add_trace(go.Scatter(x=d, y=r, name=lab + (" (now)" if cur else ""), mode="lines",
                                  line=dict(color=SERIES[i % len(SERIES)], width=3 if cur else 1.6),
-                                 opacity=1 if cur else 0.85,
                                  hovertemplate=f"{lab}: " + "%{y:.3f}<extra></extra>"))
     style(fig, height=height, log=log, ytitle=ytitle, dates=False)
     fig.update_xaxes(title_text="Days", title_font=dict(color=TEXT2, size=11))
@@ -217,53 +315,142 @@ def cycle_overlay_fig(paths, ytitle, log=True, ref=1.0, height=360, xmax=None):
     return fig
 
 
+def gauges(ind):
+    fig = go.Figure()
+    steps = [dict(range=[0, LOW_ZONE], color="rgba(10,172,35,0.38)"),
+             dict(range=[LOW_ZONE, TOP_ZONE], color="rgba(138,138,138,0.22)"),
+             dict(range=[TOP_ZONE, 1], color="rgba(235,98,99,0.38)")]
+    items = [("Overall", ind["score"], dict(x=[0.15, 0.85], y=[0.47, 1]), 34),
+             ("Price", ind["price_score"], dict(x=[0, 0.46], y=[0, 0.36]), 22)]
+    if "chain_score" in ind:
+        items.append(("On-chain", ind["chain_score"], dict(x=[0.54, 1], y=[0, 0.36]), 22))
+    for name, s, dom, size in items:
+        big = name == "Overall"
+        fig.add_trace(go.Indicator(
+            mode="gauge+number", value=float(s.iloc[-1]), domain=dom,
+            number=dict(valueformat=".2f", font=dict(size=size, color=TEXT)),
+            title=dict(text=name, font=dict(size=13, color=TEXT2)),
+            gauge=dict(axis=dict(range=[0, 1], tickvals=[0, LOW_ZONE, TOP_ZONE, 1], tickcolor=TEXT2,
+                                 showticklabels=big, tickfont=dict(size=10, color=TEXT2)),
+                       bar=dict(color=TEXT, thickness=0.28), bgcolor=SURF, borderwidth=0, steps=steps)))
+    fig.update_layout(paper_bgcolor=SURF, height=340, margin=dict(l=20, r=20, t=20, b=10))
+    return fig
+
+
 def html_fig(fig, div_id):
     return pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id=div_id,
                        config={"displayModeBar": False, "responsive": True, "scrollZoom": False})
 
 
-# ---------- page ----------
 def usd(x):
     return f"${x:,.0f}"
 
 
+# ---------- page ----------
 def build():
-    btc, fng, macro, status, bg = load()
+    d = load()
+    btc, fng, macro, bg, lic, status = d["btc"], d["fng"], d["macro"], d["bg"], d["lic"], d["status"]
     ind = compute(btc)
-    p, last = ind["price"], ind["last"]
-    reg = ind["reg"]
-    sections, tiles, notes = [], [], []
+    p, last, reg = ind["price"], ind["last"], ind["reg"]
+    body, notes = [], []
+    pk = pd.Timestamp(PEAKS[-1])
+    low_d, low_v = ind["cycle_low"]
+
+    # Derived BGeometrics series (percent units, stablecoin dominance).
+    if bg is not None and not bg.empty:
+        if "supply_profit" in bg:
+            sp = bg["supply_profit"]
+            if sp.median() > 100:  # BTC units: convert to % of supply
+                sp = sp / btc["SplyCur"].reindex(bg.index).ffill() * 100
+            bg["supply_profit_pct"] = sp
+        if "btc_dominance" in bg:
+            dom = bg["btc_dominance"] * (100 if bg["btc_dominance"].median() < 1 else 1)
+            bg["btc_dom"] = dom
+            if "stablecoin_supply" in bg:
+                total = btc["CapMrktCurUSD"].reindex(bg.index).ffill() / (dom / 100)
+                bg["stable_dom"] = bg["stablecoin_supply"] / total * 100
+
+    def group(gid, title, blurb):
+        body.append(f'<h2 class="group" id="{gid}">{title}</h2><p class="gblurb">{blurb}</p>')
 
     def section(sid, title, how, fig, now=""):
-        sections.append(f'<section id="{sid}"><h2>{title}</h2><p class="how">{how}</p>'
-                        f'{html_fig(fig, sid + "-fig")}'
-                        + (f'<p class="now">{now}</p>' if now else "") + "</section>")
+        body.append(f'<section id="{sid}"><h3>{title}</h3><p class="how">{how}</p>{html_fig(fig, sid + "-fig")}'
+                    + (f'<p class="now">{now}</p>' if now else "") + "</section>")
 
-    # --- tiles ---
-    low_d, low_v = ind["cycle_low"]
-    pk = pd.Timestamp(PEAKS[-1])
-    tiles.append(("Price", usd(p.iloc[-1]), f"close {last:%d %b %Y}"))
-    tiles.append(("From all-time high", f"{ind['drawdown'].iloc[-1]:.1%}",
-                  f"peak {usd(at(p, pk))} on {pk:%d %b %Y}"))
-    tiles.append(("Low since peak", usd(low_v), f"daily close {low_d:%d %b %Y} ({low_v / at(p, pk) - 1:.1%})"))
-    tiles.append(("Days since peak", f"{ind['days_since_peak']}", "past lows: day 164, 406, 363, 377"))
-    tiles.append(("Days since halving", f"{ind['days_since_halving']}", "past lows: day 777, 889, 924"))
-    tiles.append(("Next halving (est.)", f"{ind['days_to_halving']} days", f"~{pd.Timestamp(NEXT_HALVING_EST):%b %Y}"))
-    if not ind["risk"].empty:
-        tiles.append(("Own cycle risk (0-1)", f"{ind['risk'].iloc[-1]:.2f}", f"as of {ind['risk'].index[-1]:%d %b}"))
-    if "mvrv" in ind:
-        tiles.append(("MVRV", f"{ind['mvrv'].iloc[-1]:.2f}",
-                      f"realised price {usd(ind['realised'].iloc[-1])} ({ind['mvrv'].index[-1]:%d %b})"))
-        tiles.append(("MVRV Z-score", f"{ind['mvrv_z'].iloc[-1]:.2f}", f"on-chain as of {ind['mvrv'].index[-1]:%d %b}"))
-    tiles.append(("Mayer multiple", f"{ind['mayer'].iloc[-1]:.2f}", "price / 200-day average"))
-    tiles.append(("1-year ROI", f"{ind['roi1y'].iloc[-1]:.2f}x", "price / price a year ago"))
-    tiles.append(("Vs power-law fair value", f"{ind['vs_fair'].iloc[-1]:+.0%}",
-                  f"fair value {usd(reg['fair'][last])}"))
+    # ===== Overview =====
+    sig = signals(ind, bg, fng)
+    n_low = sum(r["zone"] == "low" for r in sig)
+    n_top = sum(r["zone"] == "top" for r in sig)
+    sc = float(ind["score"].iloc[-1])
+    lows_sc = [at(ind["score"], x) for x in REF_LOWS]
+    tops_sc = [at(ind["score"], x) for x in REF_TOPS]
+    zone_txt = ("in the zone where the last three cycle lows formed" if sc <= LOW_ZONE else
+                "in the zone where the last three cycle tops formed" if sc >= TOP_ZONE else "between past lows and tops")
+    verdict = (f"Overall score {sc:.2f}: {zone_txt} (lows {min(lows_sc):.2f}-{max(lows_sc):.2f}, "
+               f"tops {min(tops_sc):.2f}-{max(tops_sc):.2f}). {n_low} of {len(sig)} readings are at or below "
+               f"their past-low levels; {n_top} at past-top levels.")
+    tiles = [("Price", usd(p.iloc[-1]), f"close {last:%d %b %Y}"),
+             ("From all-time high", f"{ind['drawdown'].iloc[-1]:.0%}", f"peak {usd(at(p, pk))}, {pk:%d %b %Y}"),
+             ("Days since peak", f"{ind['days_since_peak']}", "past lows: day 406, 363, 377"),
+             ("Days since halving", f"{ind['days_since_halving']}", "past lows: day 777, 889, 924"),
+             ("Low since peak", usd(low_v), f"close {low_d:%d %b %Y}"),
+             ("Next halving (est.)", f"{ind['days_to_halving']} days", f"~{pd.Timestamp(NEXT_HALVING_EST):%b %Y}")]
     if fng is not None and not fng.empty:
-        tiles.append(("Fear & Greed", f"{int(fng['value'].iloc[-1])}",
-                      f"{fng['value_classification'].iloc[-1]} ({fng.index[-1]:%d %b})"))
+        tiles.append(("Fear & Greed", f"{int(fng['value'].iloc[-1])}", f"{fng['value_classification'].iloc[-1]}"))
+    if "realised" in ind:
+        tiles.append(("Realised price", usd(ind["realised"].iloc[-1]), f"MVRV {ind['mvrv'].iloc[-1]:.2f}"))
 
-    # --- 1. Price and log regression ---
+    chip = {"low": '<span class="chip low">● Past-low zone</span>',
+            "top": '<span class="chip top">▲ Past-top zone</span>',
+            "mid": '<span class="chip mid">– Between</span>'}
+    sig_rows = "".join(f'<tr><td>{r["name"]}<br>{chip[r["zone"]]}</td><td class="num now">{r["now"]}</td>'
+                       f'<td class="num">{r["lows"]}</td><td class="num">{r["tops"]}</td></tr>' for r in sig)
+    lad = ladder(ind, btc)
+    lad_rows = "".join(f'<tr><td class="num">{lvl:.2f}</td><td class="num">{usd(px)}</td>'
+                       f'<td class="num">{px / p.iloc[-1] - 1:+.0%}</td></tr>' for lvl, px in lad)
+    zone_note = (f"Green zone (score up to {LOW_ZONE}): where the last three lows formed. Red zone (from {TOP_ZONE}): "
+                 "where the last three tops formed.")
+    overview = f"""
+<section id="overview">
+<div class="gauges">{html_fig(gauges(ind), "gauges-fig")}</div>
+<p class="verdict">{verdict}</p>
+<p class="how">{zone_note}</p>
+<div class="tiles">{''.join(f'<div class="tile"><div class="k">{k}</div><div class="v">{v}</div><div class="s">{s}</div></div>' for k, v, s in tiles)}</div>
+<h3>Signals versus past cycles</h3>
+<p class="how">Each reading now, and its values on the days of the last three cycle lows (Jan 2015, Dec 2018,
+Nov 2022) and tops (Dec 2017, Nov 2021, Oct 2025). Supply in profit, NUPL and stablecoin dominance only
+cover the 2022 low and 2025 top.</p>
+<div class="tablewrap"><table><thead><tr><th>Reading</th><th>Now</th><th>Past lows</th><th>Past tops</th></tr></thead>
+<tbody>{sig_rows}</tbody></table></div>
+<h3>Price at each score level today</h3>
+<p class="how">What BTC would need to trade at today for the overall score to reach each level (every input moves
+with price). Levels drift as time passes. For planning limit orders, not a forecast.</p>
+<div class="tablewrap"><table class="narrow"><thead><tr><th>Score</th><th>BTC price</th><th>vs now</th></tr></thead>
+<tbody>{lad_rows}</tbody></table></div>
+</section>"""
+    body.append(overview)
+
+    # ===== Valuation =====
+    group("valuation", "Valuation", "Where price sits against its long-term trend and averages.")
+    if not ind["score"].empty:
+        fig = two_rows()
+        fig.add_trace(line(thin(p).index, thin(p), "Price", BLUE), row=1, col=1)
+        for s, n, c in ((ind["price_score"], "Price score", ORANGE), (ind.get("chain_score"), "On-chain score", AQUA)):
+            if s is not None:
+                fig.add_trace(line(thin(s).index, thin(s), n, c, 1.4, hover="%{y:.2f}"), row=2, col=1)
+        style(fig, height=460)
+        fig.update_yaxes(type="log", **log_ticks(p.values), row=1, col=1)
+        fig.update_yaxes(range=[0, 1], row=2, col=1)
+        hline(fig, LOW_ZONE, f"{LOW_ZONE}", row=2)
+        hline(fig, TOP_ZONE, f"{TOP_ZONE}", row=2)
+        parts = pd.concat([ind["price_parts"].iloc[-1], ind["chain_parts"].iloc[-1] if "chain_parts" in ind
+                           else pd.Series(dtype=float)]).dropna()
+        section("scores", "Price and on-chain scores (0-1)",
+                "Each input ranked against all earlier history, then averaged. Price: distance from fair value, Mayer "
+                "multiple, 1-year ROI. On-chain: MVRV, MVRV Z-score, Puell multiple. Backtested against ITC's "
+                "dashboard at past lows and tops, the pattern matches closely (this dashboard's own formula).",
+                fig, "Inputs now: " + ", ".join(f"{k} {v:.2f}" for k, v in parts.items()) + ".")
+
     fig = go.Figure()
     for col, name, color, dash in (("hi2", "+2 SD", RED, "dot"), ("hi1", "+1 SD", RED, "dash"),
                                    ("fair", "Fair value", NEUTRAL, None), ("lo1", "-1 SD", GREEN, "dash"),
@@ -272,30 +459,11 @@ def build():
     fig.add_trace(line(thin(p).index, thin(p), "Price", BLUE, 2))
     style(fig, height=400, log=True, ytitle="USD")
     section("regression", "Power-law (log regression) bands",
-            "Log price against log time since 2009, fitted to all history, with bands one and two standard "
-            "deviations away. Extends 18 months ahead. Each cycle's top has reached a lower band than the last.",
+            "Log price against log time since 2009, fitted to all history, with bands one and two standard deviations "
+            "away, extended 18 months ahead. Each cycle's top has reached a lower band than the last.",
             fig, f"Now {usd(p.iloc[-1])} ({ind['vs_fair'].iloc[-1]:+.0%} vs fair value {usd(reg['fair'][last])}); "
                  f"-1 SD {usd(reg['lo1'][last])}, -2 SD {usd(reg['lo2'][last])}.")
 
-    # --- 2. Own risk score ---
-    if not ind["risk"].empty:
-        r = ind["risk"]
-        fig = two_rows()
-        fig.add_trace(line(thin(p).index, thin(p), "Price", BLUE), row=1, col=1)
-        fig.add_trace(line(thin(r).index, thin(r), "Cycle risk", ORANGE, hover="%{y:.2f}"), row=2, col=1)
-        style(fig, height=440)
-        fig.update_yaxes(type="log", tickvals=LOG_TICKS, ticktext=LOG_TEXT, row=1, col=1)
-        fig.update_yaxes(range=[0, 1], row=2, col=1)
-        hline(fig, 0.2, "0.2", row=2)
-        hline(fig, 0.8, "0.8", row=2)
-        parts = ind["risk_parts"].iloc[-1].dropna()
-        section("risk", "Own cycle risk score (0-1)",
-                "Average of five readings, each ranked against all earlier history: distance from power-law fair "
-                "value, Mayer multiple, 1-year ROI, MVRV Z-score and Puell multiple. Past cycle lows read about "
-                "0.05; the 2021 and 2025 tops read about 0.75 and 0.6. This dashboard's own formula.",
-                fig, "Parts now: " + ", ".join(f"{k} {v:.2f}" for k, v in parts.items()) + ".")
-
-    # --- 3. Bull market support band ---
     wk = ind["weekly"].dropna()
     wk = wk[wk.index >= wk.index[-1] - pd.Timedelta(days=4 * 365)]
     fig = go.Figure()
@@ -305,12 +473,11 @@ def build():
     style(fig, log=True, ytitle="USD")
     lw = wk.iloc[-1]
     section("bmsb", "Bull market support band",
-            "Weekly close against the 20-week simple and 21-week exponential averages. Bull markets tend to hold "
-            "above the band; bear market rallies tend to fail at it.",
+            "Weekly close against the 20-week simple and 21-week exponential averages. Bull markets hold above the "
+            "band; bear market rallies tend to fail at it.",
             fig, f"Last weekly close {usd(lw['close'])}; band {usd(min(lw['sma20w'], lw['ema21w']))}-"
                  f"{usd(max(lw['sma20w'], lw['ema21w']))} ({lw['close'] / lw['sma20w'] - 1:+.0%} vs 20W SMA).")
 
-    # --- 4. Long moving averages ---
     cut = last - pd.Timedelta(days=8 * 365)
     fig = go.Figure()
     for s, n, c in ((ind["sma200d"], "200D SMA", ORANGE), (ind["sma50w"], "50W SMA", AQUA),
@@ -320,10 +487,23 @@ def build():
     style(fig, log=True, ytitle="USD")
     section("ma", "Long moving averages",
             "200-day, 50-week and 200-week averages. Cycle lows have usually come near or below the 200-week line.",
-            fig, f"200D {usd(ind['sma200d'].iloc[-1])}, 50W {usd(ind['sma50w'].iloc[-1])}, "
-                 f"200W {usd(ind['sma200w'].iloc[-1])}.")
+            fig, f"200D {usd(ind['sma200d'].iloc[-1])}, 50W {usd(ind['sma50w'].iloc[-1])}, 200W "
+                 f"{usd(ind['sma200w'].iloc[-1])} (price {ind['vs_200w'].iloc[-1]:+.0%} vs 200W).")
 
-    # --- 5. Realised price and MVRV ---
+    if lic is not None and "SP500" in lic:
+        spx = lic["SP500"].dropna()
+        ratio = (p.reindex(spx.index) / spx).dropna()
+        fig = go.Figure()
+        fig.add_trace(line(ratio.index, ratio, "BTC / S&P 500", MAGENTA, hover="%{y:.2f}"))
+        style(fig, log=True, ytitle="BTC in S&P 500 units")
+        section("btcspx", "Bitcoin against the S&P 500",
+                "BTC price divided by the S&P 500 index. Rising means Bitcoin is outperforming US stocks. "
+                "Data: FRED (S&P Dow Jones Indices).", fig,
+                f"Now {ratio.iloc[-1]:.2f} ({ratio.iloc[-1] / at(ratio, ratio.index[-1] - pd.Timedelta(days=365)) - 1:+.0%} "
+                f"over a year).")
+
+    # ===== On-chain =====
+    group("onchain", "On-chain", "What holders paid for their coins, and how much of the market is in profit.")
     if "mvrv" in ind:
         rp, mv, z = ind["realised"], ind["mvrv"], ind["mvrv_z"]
         fig = two_rows()
@@ -331,149 +511,59 @@ def build():
         fig.add_trace(line(thin(p).index, thin(p), "Price", BLUE), row=1, col=1)
         fig.add_trace(line(thin(mv).index, thin(mv), "MVRV", AQUA, hover="%{y:.2f}"), row=2, col=1)
         style(fig, height=440)
-        fig.update_yaxes(type="log", tickvals=LOG_TICKS, ticktext=LOG_TEXT, row=1, col=1)
+        fig.update_yaxes(type="log", **log_ticks(p.values), row=1, col=1)
         hline(fig, 1, "MVRV 1", row=2)
         section("realised", "Realised price and MVRV",
-                "Realised price is the average price at which every coin last moved: the market's cost basis. "
-                "MVRV is price divided by it. Below 1, the average holder is at a loss; past lows came at 0.7-0.8.",
+                "Realised price is the average price at which every coin last moved: the market's cost basis. MVRV is "
+                "price divided by it; below 1 the average holder is at a loss. Past lows came at 0.7-0.8.",
                 fig, f"Realised price {usd(rp.iloc[-1])}, MVRV {mv.iloc[-1]:.2f} ({mv.index[-1]:%d %b %Y}).")
-
         fig = go.Figure()
         fig.add_trace(line(thin(z).index, thin(z), "MVRV Z-score", MAGENTA, hover="%{y:.2f}"))
         style(fig, ytitle="Z")
         hline(fig, 0, "0")
         section("mvrvz", "MVRV Z-score",
-                "How far market value sits above realised value, in standard deviations. Cycle lows have come "
-                "below 0; tops have come lower each cycle.", fig, f"Now {z.iloc[-1]:.2f}.")
+                "How far market value sits above realised value, in standard deviations. Cycle lows came below 0.",
+                fig, f"Now {z.iloc[-1]:.2f}.")
 
-    if "puell" in ind:
-        pu = ind["puell"]
-        fig = go.Figure()
-        fig.add_trace(line(thin(pu).index, thin(pu), "Puell multiple", YELLOW, hover="%{y:.2f}"))
-        style(fig, log=True, ytitle="Multiple")
-        hline(fig, 0.5, "0.5")
-        section("puell", "Puell multiple",
-                "Daily miner issuance in USD against its 1-year average. Low readings mean miners are under "
-                "pressure, which has lined up with cycle lows.", fig, f"Now {pu.iloc[-1]:.2f}.")
-
-    # --- 6. Cycle overlays ---
-    pk_paths = overlays(p, PEAKS, PEAKS[1:] + [None])
-    section("peakroi", "ROI from each cycle peak",
-            "Price divided by the price at each cycle peak, by days since that peak. The thick line is now.",
-            cycle_overlay_fig(pk_paths, "ROI (x peak price)", xmax=1500),
-            f"Now {pk_paths[-1][2][-1]:.3f} on day {pk_paths[-1][1][-1]}. Past lows: "
-            + ", ".join(f"{lab} {r.min():.3f}" for lab, _, r in pk_paths[:-1]) + ".")
-
-    bt = BOTTOMS + [None]
-    bt_paths = overlays(p, BOTTOMS, BOTTOMS[1:] + [None])
-    section("bottomroi", "ROI from each cycle low",
-            "Price divided by the price at each cycle low, by days since that low.",
-            cycle_overlay_fig(bt_paths, "ROI (x low price)"),
-            f"Now {bt_paths[-1][2][-1]:.3f} on day {bt_paths[-1][1][-1]}; this cycle peaked at "
-            f"{bt_paths[-1][2].max():.2f}x.")
-
-    hv_paths = overlays(p, HALVINGS, HALVINGS[1:] + [None])
-    section("halvingroi", "ROI from each halving",
-            "Price divided by the price on each halving day. Each cycle has returned less from its halving.",
-            cycle_overlay_fig(hv_paths, "ROI (x halving price)"),
-            f"Now {hv_paths[-1][2][-1]:.3f} on day {hv_paths[-1][1][-1]}. Peaks: "
-            + ", ".join(f"{lab} {r.max():.1f}x" for lab, _, r in hv_paths) + ".")
-
-    # --- 7. Midterm-year YTD ---
-    fig = go.Figure()
-    curves = {}
-    for y in MIDTERM_YEARS:
-        seg = p[f"{y}-01-01":f"{y}-12-31"]
-        if seg.empty:
-            continue
-        curves[y] = pd.Series(seg.values / seg.iloc[0], index=seg.index.dayofyear)
-    past = pd.DataFrame({y: c for y, c in curves.items() if y != MIDTERM_YEARS[-1]})
-    if len(past.columns) >= 2:
-        mu, sd = past.mean(axis=1), past.std(axis=1)
-        fig.add_trace(go.Scatter(x=list(mu.index) + list(mu.index[::-1]),
-                                 y=list(mu + sd) + list((mu - sd)[::-1]), fill="toself",
-                                 fillcolor="rgba(138,138,138,0.18)", line=dict(width=0),
-                                 name="Mean ± 1 SD", hoverinfo="skip"))
-        fig.add_trace(go.Scatter(x=mu.index, y=mu, name="Mean of past midterms", mode="lines",
-                                 line=dict(color=NEUTRAL, width=1.5, dash="dash"),
-                                 hovertemplate="Mean: %{y:.2f}<extra></extra>"))
-    for i, (y, c) in enumerate(curves.items()):
-        cur = y == MIDTERM_YEARS[-1]
-        fig.add_trace(go.Scatter(x=c.index, y=c.values, name=str(y), mode="lines",
-                                 line=dict(color=SERIES[i], width=3 if cur else 1.5),
-                                 hovertemplate=f"{y}: " + "%{y:.2f}<extra></extra>"))
-    style(fig, log=True, ytitle="x 1 Jan price", dates=False)
-    fig.update_xaxes(title_text="Day of year", title_font=dict(color=TEXT2, size=11))
-    hline(fig, 1)
-    yc = curves.get(MIDTERM_YEARS[-1])
-    section("midterm", "Midterm years: year-to-date ROI",
-            "Each midterm year's price divided by its 1 January price, with the mean and spread of past midterm "
-            "years.", fig,
-            (f"{MIDTERM_YEARS[-1]} now {yc.iloc[-1]:.3f}. Past years ended: "
-             + ", ".join(f"{y} {c.iloc[-1]:.2f}" for y, c in curves.items() if y != MIDTERM_YEARS[-1]) + ".")
-            if yc is not None else "")
-
-    hk_paths = overlays(p, SEPT_MIDTERM_HIKES, [None] * len(SEPT_MIDTERM_HIKES), "%b %Y", max_days=365)
-    section("hike", "After the September midterm rate hike",
-            "Price divided by the price on the day of each September Fed hike in a midterm year.",
-            cycle_overlay_fig(hk_paths, "ROI (x hike-day price)"),
-            f"Now {hk_paths[-1][2][-1]:.3f} on day {hk_paths[-1][1][-1]}. Past lows: "
-            + ", ".join(f"{lab} {r.min():.2f}" for lab, _, r in hk_paths[:-1]) + ".")
-
-    # --- 8. Running ROI and drawdown ---
-    r1 = ind["roi1y"].dropna()
-    r1 = r1[last - pd.Timedelta(days=12 * 365):]
-    fig = go.Figure()
-    fig.add_trace(line(r1.index, r1, "1-year ROI", AQUA, hover="%{y:.2f}x"))
-    style(fig, log=True, ytitle="x")
-    hline(fig, 1, "1x")
-    section("roi1y", "Running 1-year ROI", "Price divided by the price 365 days earlier.", fig,
-            f"Now {ind['roi1y'].iloc[-1]:.2f}x.")
-
-    dd = ind["drawdown"][last - pd.Timedelta(days=12 * 365):]
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=dd.index, y=dd, name="Drawdown", mode="lines", fill="tozeroy",
-                             line=dict(color=RED, width=1.5), fillcolor="rgba(235,98,99,0.15)",
-                             hovertemplate="Drawdown: %{y:.1%}<extra></extra>"))
-    style(fig, ytitle="From ATH", yfmt=".0%")
-    section("drawdown", "Drawdown from all-time high", "How far price sits below its previous peak.", fig,
-            f"Now {ind['drawdown'].iloc[-1]:.1%}; deepest this cycle {low_v / at(p, pk) - 1:.1%}.")
-
-    # --- 9. Volume ---
-    if "volume_w" in ind:
-        vw = ind["volume_w"].dropna()[last - pd.Timedelta(days=4 * 365):]
-        fig = go.Figure()
-        fig.add_trace(go.Bar(x=vw.index, y=vw["vol"] / 1e9, name="Weekly spot volume", marker_color=BLUE,
-                             hovertemplate="Volume: $%{y:,.0f}bn<extra></extra>"))
-        fig.add_trace(line(vw.index, vw["avg52"] / 1e9, "52-week average", ORANGE, hover="$%{y:,.0f}bn"))
-        style(fig, ytitle="$bn")
-        section("volume", "Weekly spot volume", "Reported spot volume by week. Capitulation weeks stand out "
-                "well above the 52-week average.", fig,
-                f"Last week ${vw['vol'].iloc[-1] / 1e9:,.0f}bn vs average ${vw['avg52'].iloc[-1] / 1e9:,.0f}bn.")
-
-    # --- 9b. Holder profitability and cohorts (BGeometrics) ---
     if bg is not None and not bg.empty:
-        def last_of(col):
-            s_ = bg[col].dropna() if col in bg else pd.Series(dtype=float)
-            return (s_.index[-1], float(s_.iloc[-1])) if not s_.empty else (None, None)
-
-        if "supply_profit" in bg:
-            sp = bg["supply_profit"].dropna()
-            if sp.median() > 100:  # reported in BTC: convert to % of supply
-                sply = btc["SplyCur"].reindex(sp.index).ffill()
-                sp = (sp / sply * 100).dropna()
+        cols = set(bg.columns)
+        if {"sth_realized_price", "lth_realized_price", "terminal_price"} & cols:
+            start = bg.index.min()
+            fig = go.Figure()
+            for col, name, color, dash in (("terminal_price", "Terminal price (top model)", RED, "dash"),
+                                           ("lth_realized_price", "Long-term holder cost", AQUA, None),
+                                           ("sth_realized_price", "Short-term holder cost", YELLOW, None)):
+                if col in cols:
+                    s = bg[col].dropna()
+                    fig.add_trace(line(s.index, s, name, color, 1.6, dash))
+            if "realised" in ind:
+                rp = ind["realised"][start:]
+                fig.add_trace(line(rp.index, rp, "Realised price (all)", ORANGE, 1.6))
+            pp = p[start:]
+            fig.add_trace(line(pp.index, pp, "Price", BLUE, 2))
+            style(fig, log=True, ytitle="USD")
+            bits = []
+            for col, lab in (("sth_realized_price", "short-term holder cost"), ("lth_realized_price", "long-term holder cost"),
+                             ("terminal_price", "terminal price")):
+                if col in cols and bg[col].notna().any():
+                    s = bg[col].dropna()
+                    bits.append(f"{lab} {usd(s.iloc[-1])}")
+            section("holders", "Holder cost bases and terminal price",
+                    "Average purchase price of short-term holders (coins moved in the last ~155 days), long-term holders "
+                    "and all coins, with terminal price, a model of where cycle tops cap out. Bear markets often bottom "
+                    "near or below the long-term holder line. Data: BGeometrics, Coin Metrics.", fig,
+                    "Now: " + ", ".join(bits) + ".")
+        if "supply_profit_pct" in cols:
+            sp = bg["supply_profit_pct"].dropna()
             fig = go.Figure()
             fig.add_trace(line(sp.index, sp, "Supply in profit", GREEN, hover="%{y:.1f}%"))
             style(fig, ytitle="% of supply")
             fig.update_yaxes(range=[0, 100])
             hline(fig, 50, "50%")
             section("supplyprofit", "Supply in profit",
-                    "Share of all coins whose price when they last moved is below today's price. Cycle lows have "
-                    "come after this fell below 50% (more coins in loss than in profit). Data: BGeometrics.",
-                    fig, f"{sp.iloc[-1]:.1f}% on {sp.index[-1]:%d %b %Y}.")
-            tiles.append(("Supply in profit", f"{sp.iloc[-1]:.0f}%", f"as of {sp.index[-1]:%d %b}"))
-
-        if "nupl" in bg:
+                    "Share of coins whose price when they last moved is below today's price. Cycle lows have come after "
+                    "this fell below 50%. Data: BGeometrics.", fig, f"{sp.iloc[-1]:.1f}% on {sp.index[-1]:%d %b %Y}.")
+        if "nupl" in cols:
             nu = bg["nupl"].dropna()
             fig = go.Figure()
             fig.add_trace(line(nu.index, nu, "NUPL", MAGENTA, hover="%{y:.2f}"))
@@ -481,74 +571,109 @@ def build():
             for y_, t_ in ((0, "0 capitulation"), (0.25, "0.25"), (0.5, "0.5"), (0.75, "0.75 euphoria")):
                 hline(fig, y_, t_)
             section("nupl", "Net unrealised profit/loss (NUPL)",
-                    "Unrealised profit minus loss as a share of market value. Below 0 the market as a whole is "
-                    "under water, which has marked cycle lows. Data: BGeometrics.",
-                    fig, f"{nu.iloc[-1]:.2f} on {nu.index[-1]:%d %b %Y}.")
-            tiles.append(("NUPL", f"{nu.iloc[-1]:.2f}", f"as of {nu.index[-1]:%d %b}"))
-
-        if {"sth_realized_price", "lth_realized_price"} & set(bg.columns):
-            start = bg.index.min()
-            fig = go.Figure()
-            if "lth_realized_price" in bg:
-                lt = bg["lth_realized_price"].dropna()
-                fig.add_trace(line(lt.index, lt, "Long-term holder cost", AQUA, 1.6))
-            if "realised" in ind:
-                rp = ind["realised"][start:]
-                fig.add_trace(line(rp.index, rp, "Realised price (all)", ORANGE, 1.6))
-            if "sth_realized_price" in bg:
-                st_ = bg["sth_realized_price"].dropna()
-                fig.add_trace(line(st_.index, st_, "Short-term holder cost", YELLOW, 1.6))
-            pp = p[start:]
-            fig.add_trace(line(pp.index, pp, "Price", BLUE, 2))
-            style(fig, log=True, ytitle="USD")
-            d_, sth = last_of("sth_realized_price")
-            _, lth = last_of("lth_realized_price")
-            section("holders", "Holder cost bases",
-                    "Average purchase price of short-term holders (coins moved in the last ~155 days), long-term "
-                    "holders and all coins. Bear markets often bottom near or below the long-term holder line. "
-                    "Data: BGeometrics, Coin Metrics.", fig,
-                    (f"Short-term holder cost {usd(sth)}" if sth else "")
-                    + (f", long-term holder cost {usd(lth)}" if lth else "")
-                    + (f" ({d_:%d %b %Y})." if d_ is not None else "."))
-            if sth:
-                tiles.append(("Short-term holder cost", usd(sth), f"as of {d_:%d %b}"))
-
-        if "btc_dominance" in bg:
-            dom = bg["btc_dominance"].dropna()
-            if dom.median() < 1:
-                dom = dom * 100
-            stab = None
-            if "stablecoin_supply" in bg:
-                mc = btc["CapMrktCurUSD"].reindex(dom.index).ffill()
-                total = mc / (dom / 100)
-                stab = (bg["stablecoin_supply"].reindex(dom.index) / total * 100).dropna()
-            fig = two_rows((0.5, 0.5)) if stab is not None and not stab.empty else go.Figure()
-            if stab is not None and not stab.empty:
-                fig.add_trace(line(dom.index, dom, "BTC dominance", ORANGE, hover="%{y:.1f}%"), row=1, col=1)
-                fig.add_trace(line(stab.index, stab, "Stablecoin dominance", AQUA, hover="%{y:.1f}%"), row=2, col=1)
-                style(fig, height=440)
-                fig.update_yaxes(ticksuffix="%")
-                now_txt = (f"BTC dominance {dom.iloc[-1]:.1f}%, stablecoin dominance {stab.iloc[-1]:.1f}% "
-                           f"({dom.index[-1]:%d %b %Y}).")
-                tiles.append(("Stablecoin dominance", f"{stab.iloc[-1]:.1f}%", f"as of {stab.index[-1]:%d %b}"))
-            else:
-                fig.add_trace(line(dom.index, dom, "BTC dominance", ORANGE, hover="%{y:.1f}%"))
-                style(fig, ytitle="%")
-                now_txt = f"BTC dominance {dom.iloc[-1]:.1f}% ({dom.index[-1]:%d %b %Y})."
-            tiles.append(("BTC dominance", f"{dom.iloc[-1]:.1f}%", f"as of {dom.index[-1]:%d %b}"))
-            section("dominance", "Dominance",
-                    "BTC's share of total crypto market value, and stablecoins' share (stablecoin supply divided by "
-                    "total crypto market value). Rising stablecoin dominance means money waiting on the sidelines; "
-                    "it peaks near market lows. Data: BGeometrics, Coin Metrics.", fig, now_txt)
-
-    # --- 10. Fear and greed ---
-    if fng is not None and not fng.empty:
-        f = fng["value"].astype(float)
-        f = f[last - pd.Timedelta(days=3 * 365):]
+                    "Unrealised profit minus loss as a share of market value. Below 0 the market as a whole is under "
+                    "water, which has marked cycle lows. Data: BGeometrics.", fig,
+                    f"{nu.iloc[-1]:.2f} on {nu.index[-1]:%d %b %Y}.")
+    if "puell" in ind:
+        pu = ind["puell"]
         fig = go.Figure()
-        fig.add_trace(go.Scatter(x=f.index, y=f, name="Daily", mode="lines",
-                                 line=dict(color=BLUE, width=1), opacity=0.6,
-                                 hovertemplate="Daily: %{y:.0f}<extra></extra>"))
+        fig.add_trace(line(thin(pu).index, thin(pu), "Puell multiple", YELLOW, hover="%{y:.2f}"))
+        style(fig, log=True, ytitle="Multiple")
+        hline(fig, 0.5, "0.5")
+        section("puell", "Puell multiple",
+                "Daily miner issuance in USD against its 1-year average. Low readings mean miners are under pressure, "
+                "which has lined up with cycle lows.", fig, f"Now {pu.iloc[-1]:.2f}.")
+
+    # ===== Cycle timing =====
+    group("timing", "Cycle timing", "How this cycle compares with past ones, day by day.")
+    pk_paths = overlays(p, PEAKS, PEAKS[1:] + [None])
+    section("peakroi", "ROI from each cycle peak",
+            "Price divided by the price at each cycle peak, by days since that peak. The thick line is now.",
+            cycle_overlay_fig(pk_paths, "x peak price", xmax=1500),
+            f"Now {pk_paths[-1][2][-1]:.3f} on day {pk_paths[-1][1][-1]}. Past lows: "
+            + ", ".join(f"{lab} {r.min():.3f}" for lab, _, r in pk_paths[:-1]) + ".")
+    bt_paths = overlays(p, BOTTOMS, BOTTOMS[1:] + [None])
+    section("bottomroi", "ROI from each cycle low", "Price divided by the price at each cycle low, by days since it.",
+            cycle_overlay_fig(bt_paths, "x low price"),
+            f"Now {bt_paths[-1][2][-1]:.3f} on day {bt_paths[-1][1][-1]}; this cycle peaked at {bt_paths[-1][2].max():.2f}x.")
+    hv_paths = overlays(p, HALVINGS, HALVINGS[1:] + [None])
+    section("halvingroi", "ROI from each halving",
+            "Price divided by the price on each halving day. Each cycle has returned less from its halving.",
+            cycle_overlay_fig(hv_paths, "x halving price"),
+            f"Now {hv_paths[-1][2][-1]:.3f} on day {hv_paths[-1][1][-1]}. Peaks: "
+            + ", ".join(f"{lab} {r.max():.1f}x" for lab, _, r in hv_paths) + ".")
+
+    fig = go.Figure()
+    curves = {}
+    for y in MIDTERM_YEARS:
+        seg = p[f"{y}-01-01":f"{y}-12-31"]
+        if not seg.empty:
+            curves[y] = pd.Series(seg.values / seg.iloc[0], index=seg.index.dayofyear)
+    past = pd.DataFrame({y: c for y, c in curves.items() if y != MIDTERM_YEARS[-1]})
+    if len(past.columns) >= 2:
+        mu, sdv = past.mean(axis=1), past.std(axis=1)
+        fig.add_trace(go.Scatter(x=list(mu.index) + list(mu.index[::-1]), y=list(mu + sdv) + list((mu - sdv)[::-1]),
+                                 fill="toself", fillcolor="rgba(138,138,138,0.18)", line=dict(width=0),
+                                 name="Mean ± 1 SD", hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=mu.index, y=mu, name="Mean of past midterms", mode="lines",
+                                 line=dict(color=NEUTRAL, width=1.5, dash="dash"),
+                                 hovertemplate="Mean: %{y:.2f}<extra></extra>"))
+    for i, (y, c) in enumerate(curves.items()):
+        fig.add_trace(go.Scatter(x=c.index, y=c.values, name=str(y), mode="lines",
+                                 line=dict(color=SERIES[i], width=3 if y == MIDTERM_YEARS[-1] else 1.5),
+                                 hovertemplate=f"{y}: " + "%{y:.2f}<extra></extra>"))
+    style(fig, log=True, ytitle="x 1 Jan price", dates=False)
+    fig.update_xaxes(title_text="Day of year", title_font=dict(color=TEXT2, size=11))
+    hline(fig, 1)
+    yc = curves.get(MIDTERM_YEARS[-1])
+    section("midterm", "Midterm years: year-to-date ROI",
+            "Each midterm year's price divided by its 1 January price, with the mean and spread of past midterm years.",
+            fig, (f"{MIDTERM_YEARS[-1]} now {yc.iloc[-1]:.3f}. Past years ended: "
+                  + ", ".join(f"{y} {c.iloc[-1]:.2f}" for y, c in curves.items() if y != MIDTERM_YEARS[-1]) + ".")
+            if yc is not None else "")
+    hk_paths = overlays(p, SEPT_MIDTERM_HIKES, [None] * len(SEPT_MIDTERM_HIKES), max_days=365)
+    section("hike", "After the September midterm rate hike",
+            "Price divided by the price on the day of each September Fed hike in a midterm year.",
+            cycle_overlay_fig(hk_paths, "x hike-day price"),
+            f"Now {hk_paths[-1][2][-1]:.3f} on day {hk_paths[-1][1][-1]}. Past lows: "
+            + ", ".join(f"{lab} {r.min():.2f}" for lab, _, r in hk_paths[:-1]) + ".")
+    r1 = ind["roi1y"].dropna()[last - pd.Timedelta(days=12 * 365):]
+    fig = go.Figure()
+    fig.add_trace(line(r1.index, r1, "1-year ROI", AQUA, hover="%{y:.2f}x"))
+    style(fig, log=True, ytitle="x")
+    hline(fig, 1, "1x")
+    section("roi1y", "Running 1-year ROI", "Price divided by the price 365 days earlier.", fig,
+            f"Now {ind['roi1y'].iloc[-1]:.2f}x.")
+    dd = ind["drawdown"][last - pd.Timedelta(days=12 * 365):]
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=dd.index, y=dd, name="Drawdown", mode="lines", fill="tozeroy",
+                             line=dict(color=RED, width=1.5), fillcolor="rgba(235,98,99,0.15)",
+                             hovertemplate="Drawdown: %{y:.1%}<extra></extra>"))
+    style(fig, ytitle="From high", yfmt=".0%")
+    section("drawdown", "Drawdown from all-time high", "How far price sits below its previous peak.", fig,
+            f"Now {ind['drawdown'].iloc[-1]:.1%}; deepest this cycle {low_v / at(p, pk) - 1:.1%}.")
+
+    # ===== Macro and sentiment =====
+    group("macro", "Macro and sentiment", "Liquidity, market share and mood.")
+    if bg is not None and "btc_dom" in bg:
+        dom = bg["btc_dom"].dropna()
+        stab = bg["stable_dom"].dropna() if "stable_dom" in bg else None
+        fig = two_rows((0.5, 0.5))
+        fig.add_trace(line(dom.index, dom, "BTC dominance", ORANGE, hover="%{y:.1f}%"), row=1, col=1)
+        if stab is not None and not stab.empty:
+            fig.add_trace(line(stab.index, stab, "Stablecoin dominance", AQUA, hover="%{y:.1f}%"), row=2, col=1)
+        style(fig, height=440)
+        fig.update_yaxes(ticksuffix="%")
+        section("dominance", "BTC and stablecoin dominance",
+                "BTC's share of total crypto market value, and stablecoins' share. High stablecoin dominance means "
+                "money waiting on the sidelines; it has peaked near market lows. Data: BGeometrics, Coin Metrics.", fig,
+                f"BTC {dom.iloc[-1]:.1f}%" + (f", stablecoins {stab.iloc[-1]:.1f}%" if stab is not None and not stab.empty
+                                             else "") + f" ({dom.index[-1]:%d %b %Y}).")
+    if fng is not None and not fng.empty:
+        f = fng["value"].astype(float)[last - pd.Timedelta(days=3 * 365):]
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=f.index, y=f, name="Daily", mode="lines", line=dict(color=BLUE, width=1),
+                                 opacity=0.6, hovertemplate="Daily: %{y:.0f}<extra></extra>"))
         fig.add_trace(line(f.index, f.rolling(30).mean(), "30-day average", ORANGE, hover="%{y:.0f}"))
         style(fig, ytitle="0-100")
         fig.update_yaxes(range=[0, 100])
@@ -556,19 +681,14 @@ def build():
         hline(fig, 75, "Extreme greed")
         section("fng", "Crypto Fear & Greed Index", "Sentiment from 0 (extreme fear) to 100 (extreme greed). "
                 "Data: alternative.me.", fig,
-                f"Now {int(fng['value'].iloc[-1])} ({fng['value_classification'].iloc[-1]}); "
-                f"30-day average {f.rolling(30).mean().iloc[-1]:.0f}.")
-
-    # --- 11. Liquidity ---
+                f"Now {int(fng['value'].iloc[-1])} ({fng['value_classification'].iloc[-1]}); 30-day average "
+                f"{f.rolling(30).mean().iloc[-1]:.0f}.")
     if macro is not None and {"WALCL", "RRPONTSYD", "WTREGEN"} <= set(macro.columns):
         m = macro.asfreq("D").ffill()
         nl = (m["WALCL"] / 1000 - m["RRPONTSYD"] - m["WTREGEN"] / 1000).dropna()
         nl = nl[nl.index >= "2015-01-01"]
         mm = macro.resample("ME").last().ffill()
-        parts = {}
-        for col, sign in (("DFF", 1), ("DGS2", 1), ("DTWEXBGS", 1)):
-            if col in mm:
-                parts[col] = mm[col].rolling(120, min_periods=60).rank(pct=True)
+        parts = {c: mm[c].rolling(120, min_periods=60).rank(pct=True) for c in ("DFF", "DGS2", "DTWEXBGS") if c in mm}
         if "M2SL" in mm:
             parts["M2"] = (-mm["M2SL"].pct_change(12)).rolling(120, min_periods=60).rank(pct=True)
         parts["FedBS"] = (-mm["WALCL"].pct_change(12)).rolling(120, min_periods=60).rank(pct=True)
@@ -582,39 +702,42 @@ def build():
         hline(fig, 0.75, "Tight", row=2)
         yoy = nl.iloc[-1] / at(nl, nl.index[-1] - pd.Timedelta(days=365)) - 1
         section("liquidity", "US liquidity",
-                "Top: Fed balance sheet minus reverse repo minus the Treasury account. Bottom: our tightness gauge, "
-                "the average 10-year percentile of policy rate, 2-year yield, dollar index and falling M2 and Fed "
-                "balance sheet growth (higher = tighter). Data: FRED.", fig,
+                "Top: Fed balance sheet minus reverse repo minus the Treasury account. Bottom: tightness gauge, the "
+                "average 10-year percentile of policy rate, 2-year yield, dollar index and falling M2 and Fed balance "
+                "sheet growth (higher = tighter). Past BTC lows came while this was tight. Data: FRED.", fig,
                 f"Net liquidity ${nl.iloc[-1]:,.0f}bn ({yoy:+.1%} over a year); tightness {tight.iloc[-1]:.2f} "
                 f"({tight.index[-1]:%b %Y}).")
+    if "volume_w" in ind:
+        vw = ind["volume_w"].dropna()[last - pd.Timedelta(days=4 * 365):]
+        fig = go.Figure()
+        fig.add_trace(go.Bar(x=vw.index, y=vw["vol"] / 1e9, name="Weekly spot volume", marker_color=BLUE,
+                             hovertemplate="Volume: $%{y:,.0f}bn<extra></extra>"))
+        fig.add_trace(line(vw.index, vw["avg52"] / 1e9, "52-week average", ORANGE, hover="$%{y:,.0f}bn"))
+        style(fig, ytitle="$bn")
+        section("volume", "Weekly spot volume", "Reported spot volume by week. Capitulation weeks stand well above the "
+                "52-week average.", fig,
+                f"Last week ${vw['vol'].iloc[-1] / 1e9:,.0f}bn vs average ${vw['avg52'].iloc[-1] / 1e9:,.0f}bn.")
 
-    # --- freshness ---
+    # ===== notes =====
     price_age = (pd.Timestamp(datetime.now(timezone.utc).date()) - last).days
     onchain_last = ind["mvrv"].index[-1] if "mvrv" in ind else None
     if price_age > 3:
         notes.append(f"Price data is {price_age} days old. Check the Actions tab on GitHub.")
     if onchain_last is not None and (last - onchain_last).days > 7:
-        notes.append(f"On-chain data (MVRV, realised price) ends {onchain_last:%d %b %Y}; "
-                     "Coin Metrics has not published newer values.")
-    fred_fail = [k for k, v in status.items() if k.startswith("fred_") and isinstance(v, dict) and not v.get("ok")]
-    if fred_fail:
-        notes.append("Macro data (FRED) did not update; liquidity charts may be missing or old. "
-                     "Add the free FRED key described in the README.")
+        notes.append(f"On-chain data (MVRV, realised price) ends {onchain_last:%d %b %Y}.")
+    if any(k.startswith("fred_") and isinstance(v, dict) and not v.get("ok") for k, v in status.items()):
+        notes.append("Macro data (FRED) did not update; liquidity charts may be old.")
     for k, v in status.items():
         if not k.startswith("fred_") and isinstance(v, dict) and v.get("ok") is False:
             notes.append(f"Source failed on last update: {k}.")
-        if isinstance(v, dict) and v.get("metrics_missing"):
-            notes.append("Coin Metrics no longer serves: " + ", ".join(v["metrics_missing"]) + ".")
 
     now = datetime.now(timezone.utc).astimezone(TZ)
-    page = render(tiles, sections, notes, now, last)
     SITE.mkdir(exist_ok=True)
-    (SITE / "index.html").write_text(page, encoding="utf-8")
+    (SITE / "index.html").write_text(render(body, notes, now, last), encoding="utf-8")
     summary = {"built": now.strftime("%Y-%m-%d %H:%M %Z"), "price_last": str(last.date()),
                "price": round(float(p.iloc[-1]), 2), "price_age_days": price_age,
                "onchain_last": str(onchain_last.date()) if onchain_last is not None else None,
-               "risk": round(float(ind["risk"].iloc[-1]), 3) if not ind["risk"].empty else None,
-               "notes": notes}
+               "score": round(sc, 3), "low_zone_signals": f"{n_low}/{len(sig)}", "notes": notes}
     (SITE / "status.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary, indent=2))
     return ind
@@ -630,18 +753,11 @@ REFERENCES = [
 ]
 
 
-def render(tiles, sections, notes, now, last):
-    tile_html = "".join(f'<div class="tile"><div class="k">{k}</div><div class="v">{v}</div>'
-                        f'<div class="s">{s}</div></div>' for k, v, s in tiles)
+def render(body, notes, now, last):
     note_html = "".join(f'<div class="note">{n}</div>' for n in notes)
-    toc = "".join(f'<a href="#{sid}">{t}</a>' for sid, t in
-                  (("regression", "Regression"), ("risk", "Risk"), ("bmsb", "Support band"), ("ma", "MAs"),
-                   ("realised", "Realised"), ("mvrvz", "MVRV Z"), ("puell", "Puell"), ("peakroi", "From peak"),
-                   ("bottomroi", "From low"), ("halvingroi", "Halving"), ("midterm", "Midterm"),
-                   ("hike", "Rate hike"), ("roi1y", "1Y ROI"), ("drawdown", "Drawdown"), ("volume", "Volume"),
-                   ("supplyprofit", "In profit"), ("nupl", "NUPL"), ("holders", "Holder cost"),
-                   ("dominance", "Dominance"), ("fng", "Fear & Greed"), ("liquidity", "Liquidity"),
-                   ("refs", "Links")))
+    nav = "".join(f'<a href="#{sid}">{t}</a>' for sid, t in (("overview", "Overview"), ("valuation", "Valuation"),
+                                                              ("onchain", "On-chain"), ("timing", "Cycle timing"),
+                                                              ("macro", "Macro"), ("refs", "Links")))
     refs = "".join(f'<li><a href="{u}" rel="noopener">{n}</a>{" - " + d if d else ""}</li>' for n, u, d in REFERENCES)
     return f"""<!DOCTYPE html>
 <html lang="en-GB"><head><meta charset="utf-8">
@@ -652,20 +768,34 @@ def render(tiles, sections, notes, now, last):
 <style>
 :root {{ color-scheme: dark; }}
 body {{ margin:0; background:{SURF}; color:{TEXT}; font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }}
-main {{ max-width:960px; margin:0 auto; padding:14px 12px 40px; }}
+main {{ max-width:960px; margin:0 auto; padding:12px 12px 40px; }}
 h1 {{ font-size:20px; margin:4px 0 2px; }}
-h2 {{ font-size:17px; margin:0 0 4px; }}
-.sub {{ color:{TEXT2}; font-size:13px; margin:0 0 12px; }}
-.tiles {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; margin:10px 0 14px; }}
+h2.group {{ font-size:19px; margin:26px 0 2px; padding-top:10px; border-top:2px solid #333; scroll-margin-top:52px; }}
+.gblurb {{ color:{TEXT2}; font-size:13px; margin:0 0 4px; }}
+h3 {{ font-size:16px; margin:14px 0 4px; }}
+.sub {{ color:{TEXT2}; font-size:13px; margin:0 0 6px; }}
+nav {{ display:flex; gap:6px; overflow-x:auto; padding:8px 0; position:sticky; top:0; background:{SURF}; z-index:5; }}
+nav a {{ flex:none; color:{TEXT}; background:#262626; border-radius:14px; padding:5px 12px; font-size:13px; text-decoration:none; }}
+.verdict {{ background:#1f2a1f; border:1px solid #2f4a2f; border-radius:10px; padding:10px 12px; font-size:14.5px; margin:6px 0 12px; }}
+.tiles {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; margin:8px 0 6px; }}
 .tile {{ background:#222; border:1px solid #2e2e2e; border-radius:10px; padding:9px 10px; }}
 .tile .k {{ color:{TEXT2}; font-size:12px; }}
 .tile .v {{ font-size:21px; font-weight:600; margin:2px 0; font-variant-numeric:tabular-nums; }}
 .tile .s {{ color:{TEXT2}; font-size:11.5px; }}
-nav {{ display:flex; gap:6px; overflow-x:auto; padding:6px 0 10px; position:sticky; top:0; background:{SURF}; z-index:5; }}
-nav a {{ flex:none; color:{TEXT}; background:#262626; border-radius:14px; padding:4px 10px; font-size:12.5px; text-decoration:none; }}
-section {{ border-top:1px solid #2a2a2a; padding:14px 0 6px; }}
+.tablewrap {{ overflow-x:auto; }}
+table {{ border-collapse:collapse; width:100%; font-size:13px; }}
+table.narrow {{ width:auto; min-width:260px; }}
+th {{ text-align:left; color:{TEXT2}; font-weight:500; border-bottom:1px solid #333; padding:6px 8px 6px 0; white-space:nowrap; }}
+td {{ border-bottom:1px solid #262626; padding:6px 8px 6px 0; vertical-align:top; }}
+td.num {{ font-variant-numeric:tabular-nums; white-space:nowrap; }}
+td.now {{ font-weight:600; }}
+.chip {{ display:inline-block; border-radius:10px; padding:1px 8px; font-size:11.5px; white-space:nowrap; margin-top:3px; }}
+.chip.low {{ background:rgba(10,172,35,0.18); color:#7fe08f; }}
+.chip.top {{ background:rgba(235,98,99,0.18); color:#ff9b9b; }}
+.chip.mid {{ background:#2a2a2a; color:{TEXT2}; }}
+section {{ padding:6px 0 4px; scroll-margin-top:52px; }}
 .how {{ color:{TEXT2}; font-size:13px; margin:0 0 4px; }}
-.now {{ font-size:13.5px; margin:4px 0 0; }}
+.now {{ font-size:13.5px; margin:4px 0 10px; }}
 .note {{ background:#3a2a12; border:1px solid #6b4a12; color:#ffd9a0; border-radius:8px; padding:8px 10px; margin:6px 0; font-size:13px; }}
 a {{ color:#6aabf1; }}
 footer {{ color:{TEXT2}; font-size:12px; border-top:1px solid #2a2a2a; margin-top:18px; padding-top:10px; }}
@@ -673,16 +803,15 @@ footer {{ color:{TEXT2}; font-size:12px; border-top:1px solid #2a2a2a; margin-to
 <body><main>
 <h1>BTC cycle dashboard</h1>
 <p class="sub">Daily data to {last:%d %b %Y}. Built {now:%d %b %Y %H:%M} Helsinki time. Personal, non-commercial; not financial advice.</p>
+<nav>{nav}</nav>
 {note_html}
-<div class="tiles">{tile_html}</div>
-<nav>{toc}</nav>
-{''.join(sections)}
-<section id="refs"><h2>Cross-check elsewhere</h2><p class="how">Free sites with charts this dashboard does not have. Links only; no data is copied from them.</p><ul>{refs}</ul></section>
+{''.join(body)}
+<h2 class="group" id="refs">Cross-check elsewhere</h2><p class="gblurb">Free sites with charts this dashboard does not have. Links only.</p><ul>{refs}</ul>
 <footer>Data: <a href="https://coinmetrics.io/">Coin Metrics</a> Community Network Data (CC BY-NC 4.0), with Kraken public prices for days not yet published;
+supply in profit, NUPL, holder cost bases, terminal price, dominance and stablecoin supply: <a href="https://bgeometrics.com/">BGeometrics</a> (free tier);
 Fear &amp; Greed Index: <a href="https://alternative.me/crypto/fear-and-greed-index/">alternative.me</a>;
-supply in profit, NUPL, holder cost bases, dominance and stablecoin supply: <a href="https://bgeometrics.com/">BGeometrics</a> (free tier; recent days can lag about a week);
-macro: <a href="https://fred.stlouisfed.org/">FRED, Federal Reserve Bank of St. Louis</a>.
-Risk score, regression lines and liquidity gauge are this dashboard's own formulas.</footer>
+macro and S&amp;P 500: <a href="https://fred.stlouisfed.org/">FRED, Federal Reserve Bank of St. Louis</a>.
+Scores, power-law bands and liquidity gauge are this dashboard's own formulas.</footer>
 </main></body></html>"""
 
 

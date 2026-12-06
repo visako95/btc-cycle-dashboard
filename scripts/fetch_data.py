@@ -49,9 +49,10 @@ FRED_SERIES = {
     "DTWEXBGS": "Broad US dollar index",
     "M2SL": "M2 money supply ($bn, monthly)",
 }
+FRED_LICENSED = {"SP500": "S&P 500 index (S&P Dow Jones Indices; cache only)"}
 
-# BGeometrics free tier: 8 requests/hour and 15/day per key. Six calls, at most
-# once every 20 hours, keeps manual re-runs well inside that.
+# BGeometrics free tier: 8 requests/hour and 15/day per key. Seven calls, at most
+# once every 20 hours, keeps manual re-runs inside that.
 BGEO = "https://bitcoin-data.com/v1/{}"
 BGEO_METRICS = {
     "supply-profit": "supply_profit",
@@ -60,6 +61,7 @@ BGEO_METRICS = {
     "lth-realized-price": "lth_realized_price",
     "bitcoin-dominance": "btc_dominance",
     "stablecoin-supply": "stablecoin_supply",
+    "terminal-price": "terminal_price",
 }
 BGEO_MIN_HOURS = 20
 COINGLASS = "https://open-api-v4.coinglass.com/api/futures/supported-coins"
@@ -179,14 +181,18 @@ def fetch_bgeometrics():
     out, meta_f = CACHE / "bgeometrics.csv", CACHE / "bgeometrics_meta.json"
     meta = json.loads(meta_f.read_text()) if meta_f.exists() else {}
     now = datetime.now(timezone.utc)
+    old = pd.read_csv(out, index_col="date", parse_dates=True) if out.exists() else pd.DataFrame()
+    todo = dict(BGEO_METRICS)
     if out.exists() and meta.get("fetched_utc"):
         age_h = (now - datetime.fromisoformat(meta["fetched_utc"])).total_seconds() / 3600
         if age_h < BGEO_MIN_HOURS:
-            status["bgeometrics"] = {"ok": True, "skipped": f"fetched {age_h:.0f}h ago (rate limit guard)"}
-            return
-    old = pd.read_csv(out, index_col="date", parse_dates=True) if out.exists() else pd.DataFrame()
+            # Rate-limit guard: only fetch metrics added since the last full fetch.
+            todo = {ep: c for ep, c in BGEO_METRICS.items() if c not in old.columns}
+            if not todo:
+                status["bgeometrics"] = {"ok": True, "skipped": f"fetched {age_h:.0f}h ago (rate limit guard)"}
+                return
     cols, done, failed, calls = [], [], [], 0
-    for ep, col in BGEO_METRICS.items():
+    for ep, col in todo.items():
         try:
             calls += 1
             r = requests.get(BGEO.format(ep), params={"token": key} if key else None,
@@ -210,7 +216,8 @@ def fetch_bgeometrics():
         merged = new.combine_first(old) if not old.empty else new
         merged.index.name = "date"
         merged.to_csv(out)
-        meta_f.write_text(json.dumps({"fetched_utc": now.isoformat(), "calls": calls}))
+        if len(todo) == len(BGEO_METRICS):  # only a full fetch resets the 20-hour clock
+            meta_f.write_text(json.dumps({"fetched_utc": now.isoformat(), "calls": calls}))
     status["bgeometrics"] = {"ok": bool(done), "metrics_ok": done, "metrics_failed": failed,
                              "calls_made": calls,
                              "last_date": str(pd.concat(cols, axis=1).index.max().date()) if cols else None}
@@ -271,7 +278,8 @@ def main():
 
     macro = []
     key = os.environ.get("FRED_API_KEY", "").strip()
-    for sid in FRED_SERIES:
+    licensed = []
+    for sid in list(FRED_SERIES) + list(FRED_LICENSED):
         try:
             if key:  # official API: reliable from cloud servers, free key
                 obs = get(FRED_API.format(sid, key), timeout=30).json()["observations"]
@@ -282,7 +290,7 @@ def main():
                                                 timeout=15).text), na_values=".")
             s.columns = ["date", sid]
             s["date"] = pd.to_datetime(s["date"])
-            macro.append(s.set_index("date")[sid])
+            (licensed if sid in FRED_LICENSED else macro).append(s.set_index("date")[sid])
             status[f"fred_{sid}"] = {"ok": True, "last_date": str(s["date"].max().date())}
         except Exception as e:  # noqa: BLE001
             msg = str(e).replace(key, "***") if key else str(e)
@@ -290,6 +298,13 @@ def main():
             if not key:
                 break  # keyless route is down; skip the rest rather than wait
         time.sleep(0.6)
+    if licensed:
+        lic = pd.concat(licensed, axis=1).sort_index()
+        old_l = CACHE / "macro_licensed.csv"
+        if old_l.exists():
+            lic = lic.combine_first(pd.read_csv(old_l, index_col="date", parse_dates=True))
+        lic.index.name = "date"
+        lic.to_csv(old_l)
     if macro:
         old = DATA / "macro.csv"
         m = pd.concat(macro, axis=1).sort_index()
