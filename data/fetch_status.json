@@ -9,9 +9,7 @@
       "IssTotUSD",
       "volume_reported_spot_usd_1d"
     ],
-    "metrics_missing": [
-      "FeeTotUSD"
-    ],
+    "metrics_missing": [],
     "last_date": "2026-12-05"
   },
   "kraken": {
@@ -27,31 +25,7 @@
   },
   "fred_WALCL": {
     "ok": false,
-    "error": "HTTPSConnectionPool(host='fred.stlouisfed.org', port=443): Read timed out. (read timeout=60)"
+    "error": "HTTPSConnectionPool(host='fred.stlouisfed.org', port=443): Read timed out. (read timeout=15)"
   },
-  "fred_RRPONTSYD": {
-    "ok": false,
-    "error": "HTTPSConnectionPool(host='fred.stlouisfed.org', port=443): Read timed out. (read timeout=60)"
-  },
-  "fred_WTREGEN": {
-    "ok": false,
-    "error": "HTTPSConnectionPool(host='fred.stlouisfed.org', port=443): Read timed out. (read timeout=60)"
-  },
-  "fred_DGS2": {
-    "ok": false,
-    "error": "HTTPSConnectionPool(host='fred.stlouisfed.org', port=443): Read timed out. (read timeout=60)"
-  },
-  "fred_DFF": {
-    "ok": false,
-    "error": "HTTPSConnectionPool(host='fred.stlouisfed.org', port=443): Read timed out. (read timeout=60)"
-  },
-  "fred_DTWEXBGS": {
-    "ok": false,
-    "error": "HTTPSConnectionPool(host='fred.stlouisfed.org', port=443): Read timed out. (read timeout=60)"
-  },
-  "fred_M2SL": {
-    "ok": false,
-    "error": "HTTPSConnectionPool(host='fred.stlouisfed.org', port=443): Read timed out. (read timeout=60)"
-  },
-  "fetched_utc": "2026-12-06 11:03"
+  "fetched_utc": "2026-12-06 11:19"
 }
