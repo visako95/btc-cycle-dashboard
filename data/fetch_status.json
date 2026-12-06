@@ -63,16 +63,9 @@
   },
   "bgeometrics": {
     "ok": true,
-    "metrics_ok": [
-      "funding-rate"
-    ],
-    "metrics_failed": [],
-    "calls_made": 1,
+    "skipped": "nothing due",
     "calls_today": 12,
-    "fields": [
-      "funding_rate"
-    ],
-    "last_date": "2026-11-28"
+    "last_date": "2026-12-06"
   },
   "cryptoquant": {
     "ok": true,
@@ -80,5 +73,5 @@
     "last_date": "2026-12-05",
     "rows": 30
   },
-  "fetched_utc": "2026-12-06 15:28"
+  "fetched_utc": "2026-12-06 15:31"
 }
