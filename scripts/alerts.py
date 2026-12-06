@@ -4,7 +4,9 @@ GitHub emails the repository owner about every new issue. This script opens:
 - one issue when a plan step fires (its trigger hit or its latest date arrived): act on it, then close it;
 - a heads-up 14 days before a step's latest date, while the step is still open;
 - a note when the overall score moves into or out of the past-low or past-top zone;
-- on the first run, one issue confirming alerts are on, with the current status.
+- on the first run, one issue confirming alerts are on, with the current status;
+- cycle-break monitor: one issue when a test turns red (broken) or back, and when the monitor's mode changes.
+  In cycle-break mode, a step that fires only because its date arrived says to wait for a trigger instead.
 Already-sent alerts are remembered in data/alerts_state.json so nothing is sent twice.
 """
 import json
@@ -34,6 +36,9 @@ def main():
     state = json.loads(STATE.read_text()) if STATE.exists() else {"setup": False, "notified": [], "zone": None}
     today = datetime.now(timezone.utc).date()
     events = []  # (id, title, body)
+    mon = plan.get("monitor") or {}
+    break_mode = mon.get("mode") == "break"
+    mon_site = site.replace("#plan", "#monitor")
 
     def step_line(st):
         verb = "Sell" if st["side"] == "sell" else "Buy"
@@ -60,11 +65,14 @@ def main():
                        else "of the cash set aside for buying back")
             if st["fired"] and st["id"] not in state["notified"]:
                 how = "trigger hit" if st["why"] == "trigger" else "latest date reached"
+                hold = break_mode and st["why"] == "date"
+                action = ("⚠️ **Cycle-break mode is ON**: the date alone no longer acts. Do NOT act on this step until "
+                          "its trigger hits; check the cycle-break monitor on the dashboard." if hold else
+                          "The rule was set in advance: act on this step now, without waiting for a better price.")
                 body = (f"@{owner} **{verb} {st['share']}% {of_what}.**\n\n"
                         f"- Step {st['step']}: {st['trigger']}\n- Fired: {st['when']} ({how})\n"
                         f"- Price then: {money(st['price'])}\n\n"
-                        "The rule was set in advance: act on this step now, without waiting for a better price. "
-                        "Spot only, no leverage. Close this issue when done.\n\n"
+                        f"{action} Spot only, no leverage. Close this issue when done.\n\n"
                         f"Dashboard: {site}")
                 events.append((st["id"], f"{'🔴' if verb == 'SELL' else '🟢'} {verb} {st['share']}% now: step {st['step']} ({how})", body))
             elif not st["fired"]:
@@ -86,6 +94,35 @@ def main():
             events.append((f"zone:{plan['date']}", f"ℹ️ Score moved to {plan['zone']} zone ({plan['score']})", body))
             state["zone"] = plan["zone"]
 
+    # Cycle-break monitor: email on red tests and mode changes (amber is shown on the page only).
+    if mon:
+        tests = mon.get("tests", {})
+        modes = {"intact": "Cycle intact", "caution": "Caution (1-2 tests broken)", "break": "CYCLE-BREAK MODE (3+ broken)"}
+        lines = "\n".join(f"- {v['status'].upper()}: {v['name']}: {v['now']}" for v in tests.values())
+        if "monitor" not in state:
+            body = (f"@{owner} The cycle-break monitor is on: {len(tests)} tests of whether the four-year cycle still "
+                    f"behaves as before. You'll get an issue when a test turns red or the mode changes.\n\n"
+                    f"**Now: {modes.get(mon.get('mode'), mon.get('mode'))}** ({mon.get('breaks')} broken, "
+                    f"{mon.get('watch')} on watch)\n{lines}\n\nDashboard: {mon_site}")
+            events.append(("monitor:setup", "🧭 Cycle-break monitor is on", body))
+        else:
+            old = state["monitor"]
+            for tid, v in tests.items():
+                was = old.get(tid)
+                if v["status"] == "break" and was != "break":
+                    events.append((f"monitor:{tid}:{plan['date']}", f"🚨 Cycle-break test turned red: {v['name']}",
+                                   f"@{owner} **{v['name']}** is now broken.\n\n- Now: {v['now']}\n- Rule: {v['rule']}\n\n"
+                                   f"Mode: {modes.get(mon.get('mode'))} ({mon.get('breaks')} broken).\n\nDashboard: {mon_site}"))
+                elif was == "break" and v["status"] != "break":
+                    events.append((f"monitor:{tid}:{plan['date']}", f"✅ Cycle-break test no longer red: {v['name']}",
+                                   f"@{owner} {v['name']} is now {v['status']}: {v['now']}.\n\nDashboard: {mon_site}"))
+            if state.get("mode") and mon.get("mode") != state.get("mode"):
+                events.append((f"monitor:mode:{plan['date']}", f"🧭 Cycle-break monitor: {modes.get(mon.get('mode'))}",
+                               f"@{owner} The monitor moved from {modes.get(state['mode'])} to "
+                               f"**{modes.get(mon.get('mode'))}**.\n\n{lines}\n\nDashboard: {mon_site}"))
+        state["monitor"] = {k: v["status"] for k, v in tests.items()}
+        state["mode"] = mon.get("mode")
+
     failed = 0
     for eid, title, body in events:
         if not token or not repo:
@@ -98,7 +135,7 @@ def main():
             print(f"Alert sent: {title}")
             if eid == "setup":
                 state["setup"] = True
-            elif not eid.startswith("zone:"):
+            elif not eid.startswith(("zone:", "monitor:")):
                 state["notified"] = sorted(set(state["notified"]) | {eid})
         else:
             failed += 1
