@@ -51,9 +51,18 @@
     "ok": true,
     "last_date": "2026-10-01"
   },
+  "fred_SP500": {
+    "ok": true,
+    "last_date": "2026-12-03"
+  },
   "bgeometrics": {
     "ok": true,
-    "skipped": "fetched 0h ago (rate limit guard)"
+    "metrics_ok": [
+      "terminal-price"
+    ],
+    "metrics_failed": [],
+    "calls_made": 1,
+    "last_date": "2026-12-05"
   },
-  "fetched_utc": "2026-12-06 12:15"
+  "fetched_utc": "2026-12-06 12:40"
 }
