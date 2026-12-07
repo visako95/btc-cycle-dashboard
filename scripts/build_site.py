@@ -1444,10 +1444,10 @@ BC_TREND = {
 def bc_trend(r, dt, v, hit):
     """Live cells: is the reading moving towards the target (or deeper past it) compared with 4 weeks earlier?"""
     if r["tol"] is None:
-        return ""
+        return None, ""
     d0, v0 = bc_value(r, dt - pd.Timedelta(days=28))
     if d0 is None or np.isnan(v0) or d0 >= dt:
-        return ""
+        return None, ""
     move = (v0 - v) if r["op"] == "le" else (v - v0)
     if abs(move) < r["tol"]:
         cls, txt = "flat", "■ flat"
@@ -1455,7 +1455,7 @@ def bc_trend(r, dt, v, hit):
         cls, txt = "up", "▲ stronger" if hit else "▲ nearer"
     else:
         cls, txt = "down", "▼ weakening" if hit else "▼ further away"
-    return f'<span class="bc-t {cls}">{txt}, 4 wk ago {r["sfmt"](v0)}</span>'
+    return cls, f'<span class="bc-t {cls}">{txt}, 4 wk earlier {r["sfmt"](v0)}</span>'
 
 
 def _neg(txt):
@@ -1646,6 +1646,8 @@ def bottom_checklist_html(ind, W, wk, d):
                          low=lo, live=False))
     cols.append(dict(head="Now (live)", sub=f"cycle low so far {usd(lo_live_v)}, {lo_live_d:%d %b}", t=None,
                      peak=pd.Timestamp(PEAKS[-1]), low=lo_live_d, live=True))
+    for c in cols:
+        c["mom"] = {"up": 0, "down": 0, "flat": 0}
 
     def cell(r, c):
         dt, v = bc_value(r, c["t"])
@@ -1678,7 +1680,9 @@ def bottom_checklist_html(ind, W, wk, d):
             else:
                 tag = (f"since {fh:%d %b}" if c["live"] else f"first {fh:%b %Y}, {_mo(c['low'], fh)} mo after")
         when = f" ({dt:%d %b})" if c["live"] and (today - dt).days > 2 and r["freq"] == "D" else ""
-        trend = bc_trend(r, dt, v, cl == "hit") if c["live"] else ""
+        tcls, trend = bc_trend(r, dt, v, cl == "hit")
+        if r["kind"] == "cond" and tcls:
+            c["mom"][tcls] += 1
         return cl, (f'<div class="bc-cell {cl}"><span class="bc-v">{r["fmt"](v)}{when}</span>'
                     f'<span class="bc-p">{mark}</span><span class="bc-f">{tag}</span>{trend}</div>')
 
@@ -1701,8 +1705,10 @@ def bottom_checklist_html(ind, W, wk, d):
         out.append(f'<div class="bc-row"><div class="bc-name"><b>{r["name"]}</b><small>target: {r["target"]}</small></div>'
                    + "".join(cells) + "</div>")
     sums = "".join(f'<div class="bc-sum"><b>{k["hit"]} / {ncond}</b><small>{k["close"]} close · {k["way"]} on the way'
-                   f'{f" · {k_na} n/a" if (k_na := k["na"]) else ""}<br>recovery: {k["conf"]} / {nconf}</small></div>'
-                   for k in counts)
+                   f'{f" · {k_na} n/a" if (k_na := k["na"]) else ""}<br>recovery: {k["conf"]} / {nconf}</small>'
+                   f'<span class="bc-mom">4-week trend<br><span class="up">▲ {c["mom"]["up"]}</span> · '
+                   f'<span class="down">▼ {c["mom"]["down"]}</span> · <span class="flat">■ {c["mom"]["flat"]}</span></span></div>'
+                   for k, c in zip(counts, cols))
     head = "".join(f'<div class="bc-col"><b>{c["head"]}</b><small>{c["sub"]}</small></div>' for c in cols)
 
     tot, avail = bc_weekly_hits(rows, "2018-02-04")
@@ -1756,13 +1762,16 @@ def bottom_checklist_html(ind, W, wk, d):
                f"{'is' if k['close'] == 1 else 'are'} close. "
                f"At the 2018 low it was {counts[0]['hit']}, at the 2022 low {counts[1]['hit']}. "
                f"Recovery confirmations: {k['conf']} of {nconf}; in 2018 and 2022 they arrived "
-               f"{min(conf_mo)}-{max(conf_mo)} months after the low.")
+               f"{min(conf_mo)}-{max(conf_mo)} months after the low. "
+               f"Over the last 4 weeks, {cols[-1]['mom']['up']} conditions moved towards their targets and "
+               f"{cols[-1]['mom']['down']} away; in the 4 weeks before the 2018 low it was {cols[0]['mom']['up']} and "
+               f"{cols[0]['mom']['down']}, before the 2022 low {cols[1]['mom']['up']} and {cols[1]['mom']['down']}.")
     return f"""<section id="bottom"><h3>Bottom checklist: this bear market next to the 2018 and 2022 lows</h3>
 <p class="how">Each cell is the reading <b>on that day</b>: the day of the low for 2018 and 2022, today for the live column.
 The percentage is how close it is to the target (100% = hit ✓). "First" is when the row was first hit in that bear market.
 Most rows hit months before the actual low, so a high count says "deep bear", not "the low is today".
-Live cells also show the direction against 4 weeks ago: ▲ moving towards the target (or deeper past it), ▼ moving away
-(or weakening after a hit), ■ about the same.</p>
+Every cell also shows the direction against 4 weeks earlier: ▲ moving towards the target (or deeper past it), ▼ moving away
+(or weakening after a hit), ■ about the same. Under each total, the 4-week trend counts those arrows for the 13 conditions.</p>
 <div class="bc-legend"><span class="bc-cell hit">hit</span><span class="bc-cell close">80-99%</span><span class="bc-cell way">50-79%</span><span class="bc-cell far">under 50%</span><span class="bc-cell na">no data</span></div>
 <div class="bc"><div class="bc-row bc-headrow"><div class="bc-name"></div>{head}</div>
 {''.join(out)}
@@ -2781,8 +2790,10 @@ table.timing td:last-child {{ white-space:normal; }}
 .bc-cell .bc-f {{ display:block; font-size:10.5px; opacity:.9; margin-top:2px; }}
 .bc-t {{ display:inline-block; margin-top:4px; font-size:10.5px; font-weight:600; background:rgba(0,0,0,0.34);
   border-radius:6px; padding:1px 6px; }}
-.bc-t.up {{ color:#b4f5c0; }}
-.bc-t.down {{ color:#ffc0c0; }}
+.bc-t.up, .bc-mom .up {{ color:#b4f5c0; }}
+.bc-t.down, .bc-mom .down {{ color:#ffc0c0; }}
+.bc-mom {{ display:block; margin-top:5px; padding-top:4px; border-top:1px solid #3a3a3a; font-size:12px; color:{TEXT2}; }}
+.bc-mom .flat {{ color:#e0e0e0; }}
 .bc-t.flat {{ color:#e0e0e0; }}
 .bc-cell.hit {{ background:#1e7a34; }}
 .bc-cell.close {{ background:#2c66ad; }}
