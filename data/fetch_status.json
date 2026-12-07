@@ -1,4 +1,26 @@
 {
+  "revisions": {
+    "PriceUSD": {
+      "max_pct": 0.0,
+      "date": "2025-11-05",
+      "rows_changed": 0
+    },
+    "CapMVRVCur": {
+      "max_pct": 0.0,
+      "date": "2026-07-11",
+      "rows_changed": 0
+    },
+    "IssTotUSD": {
+      "max_pct": 0.0,
+      "date": "2026-07-22",
+      "rows_changed": 0
+    },
+    "HashRate": {
+      "max_pct": 0.0,
+      "date": "2025-12-17",
+      "rows_changed": 0
+    }
+  },
   "coinmetrics_api": {
     "ok": true,
     "metrics_ok": [
@@ -98,6 +120,12 @@
     "last_date": "2026-12-07",
     "rows": 5591
   },
+  "ecb_eurusd": {
+    "ok": true,
+    "first": "1999-01-04",
+    "last_date": "2026-12-07",
+    "last": 1.0865
+  },
   "coinalyze": {
     "ok": true,
     "skipped": "fetched 5h ago",
@@ -111,5 +139,5 @@
     "last_date": "2026-12-06",
     "rows": 31
   },
-  "fetched_utc": "2026-12-07 18:45"
+  "fetched_utc": "2026-12-07 18:56"
 }
