@@ -1,4 +1,5 @@
-"""How old each data source may be before the dashboard treats it as stale.
+"""Data-quality guards: how old each source may be before it counts as stale, and sanity checks that flag sudden,
+implausible jumps or silent history revisions in the data the rules use.
 
 Used by build_site.py (orange warning at the top of the page, listing each stale source) and by
 check_fresh.py (the daily freshness job fails, so GitHub emails you, when a critical source is stale).
@@ -25,7 +26,8 @@ SOURCES = [
     ("macro.csv", "DGS2", "2-year yield (FRED)", 10, False),
     ("macro.csv", "DFF", "Fed funds rate (FRED)", 10, False),
     ("macro.csv", "DTWEXBGS", "US dollar index (FRED, weekly)", 17, False),
-    ("macro.csv", "DEXUSEU", "EUR/USD (FRED, lags about 2 weeks)", 24, False),
+    ("eurusd_ecb.csv", "usd_per_eur", "EUR/USD (ECB reference rate)", 5, False),
+    ("macro.csv", "DEXUSEU", "EUR/USD (FRED backup, lags about 2 weeks)", 24, False),
     ("macro.csv", "WALCL", "Fed balance sheet (FRED, weekly)", 14, False),
     ("macro.csv", "M2SL", "M2 money supply (FRED, monthly)", 75, False),
 ]
@@ -57,3 +59,69 @@ def stale(data_dir, today):
         if age is None or age > r["limit"]:
             res.append(dict(r, age=age))
     return res
+
+
+# Sanity limits, set from Coin Metrics history 2015-2026 (07 Dec 2026):
+# realised cap (market cap / MVRV) moved more than 3% in a day on 0.1% of days, max 8.7% (Dec 2017 blow-off);
+# MVRV stayed between 0.56 and 4.72; the 7-day average hashrate moved at most 35% week on week;
+# the price moved at most 37.5% in a day (12 Mar 2020).
+SANITY = dict(lookback=7, px_day=30.0, rc_day=4.0, mvrv_lo=0.4, mvrv_hi=6.0, hr_week=35.0)
+# Largest acceptable silent change to history already held (percent), by column, from fetch_data's revision check.
+REVISION_LIMIT = {"PriceUSD": 1.0, "CapMVRVCur": 2.0, "IssTotUSD": 5.0, "HashRate": 10.0}
+
+
+def sanity(data_dir, today, status=None):
+    """Recent readings that look implausible. Each issue: label, date, detail, critical (critical = a value that
+    cannot be right, e.g. MVRV out of range or hashrate at or below zero; the rest are big but possible moves to confirm)."""
+    data_dir, today = Path(data_dir), pd.Timestamp(today).normalize()
+    since = today - pd.Timedelta(days=SANITY["lookback"])
+    issues = []
+
+    def add(label, date, detail, critical=False):
+        issues.append(dict(label=label, date=pd.Timestamp(date), detail=detail, critical=critical))
+
+    path = data_dir / "btc.csv"
+    if path.exists():
+        b = pd.read_csv(path, index_col=0, parse_dates=True, low_memory=False)
+        if "PriceUSD" in b:
+            px = b["PriceUSD"].dropna()
+            ch = px.pct_change() * 100
+            for d, v in ch[ch.index >= since].items():
+                if abs(v) > SANITY["px_day"]:
+                    add("BTC price", d, f"moved {v:+.0f}% in one day; confirm on an exchange")
+        if {"CapMVRVCur", "CapMrktCurUSD"} <= set(b.columns):
+            mv = b["CapMVRVCur"].dropna()
+            bad = mv[(mv.index >= since) & ((mv < SANITY["mvrv_lo"]) | (mv > SANITY["mvrv_hi"]))]
+            for d, v in bad.items():
+                add("MVRV", d, f"reads {v:.2f}, outside the possible range {SANITY['mvrv_lo']}-{SANITY['mvrv_hi']}", True)
+            rc = (b["CapMrktCurUSD"] / b["CapMVRVCur"]).dropna()
+            rcc = rc.pct_change() * 100
+            for d, v in rcc[rcc.index >= since].items():
+                if abs(v) > SANITY["rc_day"]:
+                    add("MVRV / realised price", d, f"realised price jumped {v:+.1f}% in one day (normal: under 2%)")
+        if "HashRate" in b:
+            hr = b["HashRate"].dropna()
+            for d, v in hr[(hr.index >= since) & (hr <= 0)].items():
+                add("Hashrate", d, f"reads {v:g}, which cannot be right", True)
+            h7 = hr.rolling(7).mean()
+            wk = (h7 / h7.shift(7) - 1) * 100
+            for d, v in wk[wk.index >= since].items():
+                if abs(v) > SANITY["hr_week"]:
+                    add("Hashrate", d, f"7-day average moved {v:+.0f}% in a week (history: at most 35%)")
+    st = status
+    if st is None and (data_dir / "fetch_status.json").exists():
+        import json
+        st = json.loads((data_dir / "fetch_status.json").read_text())
+    for col, r in ((st or {}).get("revisions") or {}).items():
+        lim = REVISION_LIMIT.get(col)
+        if lim is not None and r.get("max_pct", 0) > lim:
+            add(f"{col} history", r.get("date", today), f"source changed past values by up to {r['max_pct']:.1f}% "
+                f"({r.get('rows_changed', '?')} days); rules re-ran on the new values")
+    # one line per label and kind: keep the latest date
+    seen, out = set(), []
+    for i in sorted(issues, key=lambda x: x["date"], reverse=True):
+        k = (i["label"], i["critical"], i["detail"].split(" ")[0])
+        if k not in seen:
+            seen.add(k)
+            out.append(i)
+    return out

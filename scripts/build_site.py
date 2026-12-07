@@ -11,6 +11,7 @@ import plotly.graph_objects as go
 import plotly.io as pio
 from plotly.subplots import make_subplots
 
+from freshness import sanity as sanity_check
 from freshness import stale as stale_sources
 from cycle_dates import (BOTTOMS, CYCLE_COLOURS, GENESIS, HALVINGS, HEIGHT_BEFORE_DATA, MIDTERM_YEARS,
                          NEXT_HALVING_EST, NEXT_HALVING_HEIGHT, PEAKS, SEPT_MIDTERM_HIKES)
@@ -111,6 +112,7 @@ def load():
                 bg=tidy_bg(read(CACHE / "bgeometrics.csv")), lic=read(CACHE / "macro_licensed.csv"),
                 cq=read(CACHE / "cryptoquant.csv"), cz=read(CACHE / "coinalyze.csv"), gold=read(DATA / "gold.csv"),
                 stables=read(DATA / "stablecoins.csv"), dvol=read(DATA / "dvol.csv"), ohlc=read(DATA / "ohlc.csv"),
+                ecb=read(DATA / "eurusd_ecb.csv"),
                 status=status)
 
 
@@ -1899,7 +1901,7 @@ Context only: none of these rows triggers a buy or a sell.</p></section>"""
 EXIT_JS = Path(__file__).with_name("exit_planner.js")
 
 
-def exit_planner(ind, btc, macro, low_v):
+def exit_planner(ind, btc, macro, low_v, ecb=None):
     """Exit planner: sell in steps through risk bands (0.4-1.0) with a chosen profile and weighting, plus a replay on
     past cycles. Two risk scales: (1) projected - log-even ladder from the cycle low (risk 0) to the peak you type
     (risk 1.0); (2) today - the overall score's price ladder at today's inputs."""
@@ -1926,10 +1928,14 @@ def exit_planner(ind, btc, macro, low_v):
         cycles.append(dict(year=yr, low=round(at(p, lo), 4), peak=round(at(p, pk), 2), backstop=round(at(p, bdate), 2),
                            v3=round(v3[yr], 4), close=[round(float(x), 2) for x in cl.values],
                            score=[None if pd.isna(x) else round(float(x), 3) for x in sc.values]))
-    eur = None
-    if macro is not None and "DEXUSEU" in macro and macro["DEXUSEU"].notna().any():
+    eur = None   # ECB reference rate first (daily); FRED's copy (about two weeks behind) only as a backup
+    if ecb is not None and "usd_per_eur" in ecb and ecb["usd_per_eur"].notna().any():
+        e = ecb["usd_per_eur"].dropna()
+        eur = dict(rate=round(float(e.iloc[-1]), 4), date=f"{e.index[-1]:%d %b %Y}", src="ECB reference rate")
+    elif macro is not None and "DEXUSEU" in macro and macro["DEXUSEU"].notna().any():
         e = macro["DEXUSEU"].dropna()
-        eur = dict(rate=round(float(e.iloc[-1]), 4), date=f"{e.index[-1]:%d %b %Y}")
+        eur = dict(rate=round(float(e.iloc[-1]), 4), date=f"{e.index[-1]:%d %b %Y}",
+                   src="FRED copy of the ECB rate (ECB feed unavailable)")
     data = dict(price=round(float(p.iloc[-1]), 2), low=round(low_v, 2), peak_default=int(round(at(p, PEAKS[-1]), -3)),
                 prev_peak=round(at(p, PEAKS[-1]), 2),
                 multiples=[round(at(p, pk) / at(p, lo), 1) for lo, pk in zip(BOTTOMS, PEAKS[1:])],
@@ -1939,7 +1945,7 @@ def exit_planner(ind, btc, macro, low_v):
     js = EXIT_JS.read_text().replace("__DATA__", json.dumps(data, separators=(",", ":")))
     seg = lambda k, opts: (f'<div class="seg" data-k="{k}">'  # noqa: E731
                            + "".join(f'<button type="button" data-v="{v}">{t}</button>' for v, t in opts) + "</div>")
-    eur_txt = (f"Euro amounts use the ECB-based rate on FRED ({eur['rate']:.4f} USD per EUR, {eur['date']}), "
+    eur_txt = (f"Euro amounts use the {eur['src']} ({eur['rate']:.4f} USD per EUR, {eur['date']}; source: ECB statistics), "
                "so they are today's euros, not 2029's." if eur else "Euro view turns on once the EUR/USD rate is fetched.")
     return f"""<section id="exit"><h3>Exit planner: sell in steps on the way up</h3>
 <p class="how">A what-if calculator, not a new rule. Pick how much BTC to sell, a risk profile (where you start selling)
@@ -2184,7 +2190,7 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
             "where the sell steps fired. Green triangles: where the buy steps fired. This is what following the "
             "plan mechanically would have done.", replay_fig(ind),
             f"Sell steps averaged {sells_bt} of the peak close; buy steps averaged {buys_bt} the cycle low.")
-    body.append(exit_planner(ind, btc, macro, low_v))
+    body.append(exit_planner(ind, btc, macro, low_v, d.get("ecb")))
     body.append(buy_plan_html(ind, PW, nh, nxt_buy))
     body.append(bottom_checklist_html(ind, PW, PWK, d))
     group("pa", "Price action", "Weekly candles with the bull market support band and the long weekly averages: "
@@ -2766,6 +2772,10 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
         when = "no data" if r["last"] is None else f"last value {r['last']:%d %b %Y}, {r['age']} days old"
         notes.append(f"{'⚠ Stale data' if r['critical'] else 'Behind'}: {r['label']} ({when}; limit {r['limit']} days). "
                      "Readings that use it may be out of date.")
+    sanity_now = sanity_check(DATA, datetime.now(timezone.utc).date(), status)
+    for r in sorted(sanity_now, key=lambda r: not r["critical"]):
+        notes.append(f"{'⚠ Implausible data' if r['critical'] else 'Data check'}: {r['label']} on {r['date']:%d %b %Y}: "
+                     f"{r['detail']}. Readings that use it may be wrong until the source corrects it.")
     sc_last = ind["score"].index[-1]
     if (last - sc_last).days > 1:
         notes.append(f"The risk score is from {sc_last:%d %b %Y} because on-chain data is behind the price.")
@@ -2784,7 +2794,9 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
     stale_now = [r["label"] + (" (no data)" if r["last"] is None else f" ({r['age']} days old)")
                  for r in stale_sources(DATA, datetime.now(timezone.utc).date())]
     plan_state = {"date": str(last.date()), "price": float(p.iloc[-1]), "score": round(sc, 3),
-                  "data_check": {"stale": stale_now, "price_diff_pct": (pc or {}).get("max_diff_pct")},
+                  "data_check": {"stale": stale_now, "price_diff_pct": (pc or {}).get("max_diff_pct"),
+                                 "sanity": [f"{r['label']} on {r['date']:%d %b %Y}: {r['detail']}"
+                                            + (" (implausible)" if r["critical"] else "") for r in sanity_now]},
                   "zone": "low" if sc <= LOW_ZONE else "top" if sc >= TOP_ZONE else "mid",
                   "next_halving": str(nh.date()), "steps": [ser(st) for st in cur_buy + nxt_sell + nxt_buy],
                   "dca": dca_state(PW, nxt_buy, last),
@@ -2976,7 +2988,7 @@ rate, futures open interest and spot ETF holdings: <a href="https://bgeometrics.
 Fear &amp; Greed Index: <a href="https://alternative.me/crypto/fear-and-greed-index/">alternative.me</a>;
 funding, open interest and liquidations: <a href="https://coinalyze.net/">Coinalyze</a>; stablecoin supply:
 <a href="https://defillama.com/stablecoins">DefiLlama</a>; implied volatility: <a href="https://www.deribit.com/">Deribit</a> DVOL;
-gold: PAXG on Kraken, with monthly averages before Oct 2019 from <a href="https://github.com/datasets/gold-prices">datasets/gold-prices</a>;
+euro rate: ECB euro reference rate (source: ECB statistics); gold: PAXG on Kraken, with monthly averages before Oct 2019 from <a href="https://github.com/datasets/gold-prices">datasets/gold-prices</a>;
 {'funding rate, open interest and Coinbase premium: <a href="https://cryptoquant.com/">CryptoQuant</a> (free plan, personal use);' if CQ_PUBLIC else ''}
 macro and S&amp;P 500: <a href="https://fred.stlouisfed.org/">FRED, Federal Reserve Bank of St. Louis</a>.
 Scores, power-law bands and liquidity gauge are this dashboard's own formulas.</footer>

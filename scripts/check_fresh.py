@@ -4,7 +4,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from freshness import stale
+from freshness import sanity, stale
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 today = datetime.now(timezone.utc).date()
@@ -13,7 +13,11 @@ crit = [r for r in bad if r["critical"]]
 for r in bad:
     when = "missing" if r["last"] is None else f"last value {r['last']:%Y-%m-%d} ({r['age']} days old, limit {r['limit']})"
     print(f"{'CRITICAL' if r['critical'] else 'warning'}: {r['label']}: {when}")
-if crit:
-    print("STALE DATA: " + "; ".join(r["label"] for r in crit))
+san = sanity(DATA, today)
+for r in san:
+    print(f"{'CRITICAL' if r['critical'] else 'check'}: {r['label']} on {r['date']:%Y-%m-%d}: {r['detail']}")
+crit_s = [r for r in san if r["critical"]]
+if crit or crit_s:
+    print("DATA PROBLEM: " + "; ".join([r["label"] for r in crit] + [r["label"] + " (implausible value)" for r in crit_s]))
     sys.exit(1)
-print(f"Data fresh: {len(bad)} non-critical source(s) behind, 0 critical")
+print(f"Data fresh: {len(bad)} non-critical source(s) behind, 0 critical; {len(san)} sanity note(s)")

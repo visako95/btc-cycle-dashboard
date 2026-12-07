@@ -148,11 +148,13 @@ def main():
     warn = []
     if dc.get("stale"):
         warn.append("stale data: " + "; ".join(dc["stale"]))
+    if dc.get("sanity"):
+        warn.append("data that looks wrong: " + "; ".join(dc["sanity"]))
     if (dc.get("price_diff_pct") or 0) > 2:
         warn.append(f"Coin Metrics and Kraken closes differ by {dc['price_diff_pct']}%")
     check = ("\n\n⚠️ **Data check failed** (" + "; ".join(warn) + "). Check the price on an exchange and the "
              "dashboard warnings before acting." if warn else
-             "\n\n✔️ Data check: all sources fresh, price matches Kraken within 2%. Still confirm the price on your "
+             "\n\n✔️ Data check: all sources fresh, no implausible jumps, price matches Kraken within 2%. Still confirm the price on your "
              "exchange before acting.")
     events = [(eid, title, body + check) for eid, title, body in events]
 

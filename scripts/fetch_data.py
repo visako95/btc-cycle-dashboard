@@ -89,6 +89,8 @@ CQ_ENDPOINTS = {  # endpoint: (prefix for columns, extra query parameters)
 }
 # Added 06 Dec 2026 (all free):
 KRAKEN_GOLD = "https://api.kraken.com/0/public/OHLC?pair=PAXGUSD&interval={}"
+ECB_EURUSD = ("https://data-api.ecb.europa.eu/service/data/EXR/D.USD.EUR.SP00.A"
+              "?format=csvdata&detail=dataonly")   # ECB euro reference rate, US dollars per euro, daily, no key
 BITSTAMP_OHLC = "https://www.bitstamp.net/api/v2/ohlc/btcusd/"  # free, no key; daily candles since Aug 2011  # PAXG = 1 troy ounce of gold
 LLAMA_STABLES = "https://stablecoins.llama.fi/stablecoincharts/all"            # no key
 DERIBIT_DVOL = "https://www.deribit.com/api/v2/public/get_volatility_index_data"  # no key
@@ -179,6 +181,21 @@ def fetch_coinmetrics():
     prev = DATA / "btc.csv"
     old = pd.read_csv(prev, index_col="date", parse_dates=True) if prev.exists() else pd.DataFrame()
 
+    # Revision check (07 Dec 2026): did the source silently change history we already had? Compare fresh API values
+    # with yesterday's file for the last 400 days, ignoring the newest 7 (those settle normally).
+    rev = {}
+    if not api.empty and not old.empty:
+        cut_hi = api.index.max() - pd.Timedelta(days=7)
+        cut_lo = cut_hi - pd.Timedelta(days=400)
+        for col in ("PriceUSD", "CapMVRVCur", "IssTotUSD", "HashRate"):
+            if col in api and col in old:
+                both = pd.concat([api[col], old[col]], axis=1, keys=["new", "old"]).dropna()
+                both = both[(both.index > cut_lo) & (both.index <= cut_hi) & (both["old"] != 0)]
+                if len(both):
+                    d = (both["new"] / both["old"] - 1).abs() * 100
+                    rev[col] = {"max_pct": round(float(d.max()), 3), "date": str(d.idxmax().date()),
+                                "rows_changed": int((d > 0.01).sum())}
+    status["revisions"] = rev
     df = api.combine_first(old).combine_first(seed) if not api.empty else old.combine_first(seed)
     status["coinmetrics_api"] = {
         "ok": not api.empty, "metrics_ok": ok, "metrics_missing": missing,
@@ -224,6 +241,25 @@ def fetch_gold():
     new.index.name = "date"
     new.sort_index().to_frame().to_csv(out)
     status["gold_paxg"] = {"ok": True, "first": str(new.index.min().date()), "last_date": str(new.index.max().date())}
+
+
+def fetch_ecb():
+    """ECB euro foreign exchange reference rate (USD per EUR), published each TARGET business day around 16:00 CET.
+    Free reuse with the source quoted ("Source: ECB statistics"). Replaces FRED's copy, which lags about two weeks."""
+    df = pd.read_csv(io.StringIO(get(ECB_EURUSD).text))
+    if not {"TIME_PERIOD", "OBS_VALUE"} <= set(df.columns):
+        raise RuntimeError(f"unexpected ECB columns: {list(df.columns)[:8]}")
+    s = pd.Series(pd.to_numeric(df["OBS_VALUE"], errors="coerce").values,
+                  index=pd.to_datetime(df["TIME_PERIOD"]), name="usd_per_eur").dropna().sort_index()
+    if s.empty or not s.between(0.5, 2.5).all():
+        raise RuntimeError("ECB EUR/USD values missing or outside 0.5-2.5")
+    out = DATA / "eurusd_ecb.csv"
+    if out.exists():
+        s = s.combine_first(pd.read_csv(out, index_col="date", parse_dates=True)["usd_per_eur"])
+    s.index.name = "date"
+    s.sort_index().to_frame().to_csv(out)
+    status["ecb_eurusd"] = {"ok": True, "first": str(s.index.min().date()), "last_date": str(s.index.max().date()),
+                            "last": round(float(s.iloc[-1]), 4)}
 
 
 def fetch_ohlc():
@@ -599,7 +635,7 @@ def main():
         status["bgeometrics"] = {"ok": False, "error": clean(e, os.environ.get("BGEOMETRICS_KEY", ""))}
     probe_coinglass()
     for name, fn in (("gold_paxg", fetch_gold), ("stablecoins_defillama", fetch_stablecoins), ("dvol_deribit", fetch_dvol),
-                     ("ohlc_bitstamp", fetch_ohlc)):
+                     ("ohlc_bitstamp", fetch_ohlc), ("ecb_eurusd", fetch_ecb)):
         try:
             fn()
         except Exception as e:  # noqa: BLE001
