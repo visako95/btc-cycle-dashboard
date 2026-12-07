@@ -3,9 +3,7 @@
   // with a live spot price (public APIs, no key). Rules on the page still use daily closes.
   var D = __DATA__;
   var T = D.x.map(function (s) { return Date.parse(s + "T23:59:59Z"); });
-  function ready(fn) { if (document.readyState === "complete") fn(); else window.addEventListener("load", fn); }
-  ready(function () {
-    var gd = document.getElementById("pa-fig");
+  window.whenPlot("pa-fig", function (gd) {   // runs once the (lazily drawn) chart exists
     if (!gd || !window.Plotly || !gd.on) return;
     var busy = false;
     function rescale() {

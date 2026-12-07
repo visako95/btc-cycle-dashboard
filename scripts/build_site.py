@@ -772,8 +772,46 @@ def gauges(ind):
 
 
 def html_fig(fig, div_id):
-    return pio.to_html(fig, include_plotlyjs=False, full_html=False, div_id=div_id,
-                       config={"displayModeBar": False, "responsive": True, "scrollZoom": False})
+    """Lazy chart (page speed, 07 Dec 2026): the figure is stored as JSON next to an empty box of the right height and
+    drawn by LAZY_JS only when it scrolls near the screen, so a phone draws a few charts at load instead of 30."""
+    spec = pio.to_json(fig, validate=False).replace("</", "<\\/")
+    h = int(fig.layout.height or 450)
+    return (f'<div id="{div_id}" class="lazy-plot" style="min-height:{h}px"></div>'
+            f'<script type="application/json" id="{div_id}-spec">{spec}</script>')
+
+
+# Draws each chart when it comes within ~1 screen of view. window.whenPlot(id, fn, force) runs fn(gd) once the
+# chart is drawn (force=true draws it now), for scripts that work on a chart (price action, profile buttons).
+LAZY_JS = """(function () {
+  var CFG = { displayModeBar: false, responsive: true, scrollZoom: false };
+  var state = {}, waiters = {};
+  function render(el) {
+    if (state[el.id] || !window.Plotly) return;
+    state[el.id] = 1;
+    var spec = JSON.parse(document.getElementById(el.id + "-spec").textContent);
+    Plotly.newPlot(el, spec.data, spec.layout, CFG).then(function (gd) {
+      state[el.id] = 2; el.style.minHeight = "";
+      (waiters[el.id] || []).forEach(function (fn) { try { fn(gd); } catch (e) {} });
+      waiters[el.id] = [];
+    });
+  }
+  window.whenPlot = function (id, fn, force) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    if (state[id] === 2) { fn(el); return; }
+    (waiters[id] = waiters[id] || []).push(fn);
+    if (force) { if (window.Plotly) render(el); else document.addEventListener("DOMContentLoaded", function () { render(el); }); }
+  };
+  function start() {
+    var els = Array.prototype.slice.call(document.querySelectorAll(".lazy-plot"));
+    if (!("IntersectionObserver" in window)) { els.forEach(render); return; }
+    var io = new IntersectionObserver(function (ents) {
+      ents.forEach(function (e) { if (e.isIntersecting) { io.unobserve(e.target); render(e.target); } });
+    }, { rootMargin: "900px 0px" });
+    els.forEach(function (el) { io.observe(el); });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
+})();"""
 
 
 def usd(x):
@@ -1403,10 +1441,12 @@ type="button" data-i="2">Days since 2011</button><button type="button" data-i="3
 <script>(function () {{
   var seg = document.getElementById("tpo-seg");
   seg.addEventListener("click", function (e) {{
-    var b = e.target.closest("button"); if (!b || !window.Plotly) return;
+    var b = e.target.closest("button"); if (!b) return;
     var i = +b.dataset.i, vis = [true, i === 1, i === 2, i === 3];
     seg.querySelectorAll("button").forEach(function (x) {{ x.classList.toggle("on", x === b); }});
-    Plotly.update("tpo-fig", {{ visible: vis }}, {{ "xaxis2.title.text": i === 3 ? "BTC (Bitstamp)" : "days" }});
+    window.whenPlot("tpo-fig", function () {{
+      Plotly.update("tpo-fig", {{ visible: vis }}, {{ "xaxis2.title.text": i === 3 ? "BTC (Bitstamp)" : "days" }});
+    }}, true);
   }});
 }})();</script>
 <div class="tablewrap"><table class="pa"><thead><tr><th>Level</th><th>Now</th><th>What it means</th></tr></thead><tbody>
@@ -2821,7 +2861,8 @@ def render(body, notes, now, last):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>BTC cycle dashboard</title>
-<script src="{PLOTLY_JS}" charset="utf-8"></script>
+<script src="{PLOTLY_JS}" charset="utf-8" defer></script>
+<script>{LAZY_JS}</script>
 <style>
 :root {{ color-scheme: dark; }}
 body {{ margin:0; background:{SURF}; color:{TEXT}; font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }}
