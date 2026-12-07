@@ -34,6 +34,7 @@ CM_SEED = "https://raw.githubusercontent.com/coinmetrics/data/master/csv/btc.csv
 CM_METRICS = [
     "PriceUSD", "CapMrktCurUSD", "CapMVRVCur", "SplyCur",
     "IssTotUSD", "volume_reported_spot_usd_1d", "BlkCnt",
+    "HashRate",   # added 07 Dec 2026 for the bottom checklist (hash ribbon); free community metric
 ]
 KRAKEN = "https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=1440"
 FNG = "https://api.alternative.me/fng/?limit=0&format=json"
@@ -45,6 +46,7 @@ FRED_SERIES = {
     "RRPONTSYD": "Overnight reverse repo ($bn, daily)",
     "WTREGEN": "Treasury General Account ($m, weekly)",
     "DGS2": "2-year Treasury yield (%)",
+    "DGS10": "10-year Treasury yield (%) (bottom checklist)",
     "DFF": "Effective fed funds rate (%)",
     "DTWEXBGS": "Broad US dollar index",
     "DEXUSEU": "US dollars per euro (daily, for the exit planner euro view)",
