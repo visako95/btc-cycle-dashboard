@@ -838,6 +838,44 @@ def path_corr(ind, n):
     return float(np.corrcoef(cur[:k], np.mean([x[:k] for x in prev], axis=0))[0, 1])
 
 
+BREAK_CORE, BREAK_VALUE = 0.25, 0.08   # cycle-break mode rule (07 Dec 2026)
+
+
+def break_rule(W, start="2013-01-01"):
+    """Cycle-break mode rule: 25% core held; the other 75% follows the 50-week average. Sell on a fresh weekly close
+    below the 50W (after a close above), buy back on a weekly close above the 50W or when the score falls to 0.08.
+    Replayed on all history from `start` (point-in-time score): BTC vs holding, trades, per 4-year period, plus the
+    rule's position today and its latest event."""
+    w = W.dropna(subset=["s50"])
+    w = w[w.index >= pd.Timestamp(start)]
+    above = w["c"] > w["s50"]
+    prev = above.shift(1, fill_value=True)
+    periods = [("2013", "2017"), ("2017", "2021"), ("2021", "2025"), ("2025", None)]
+
+    def run(a, b=None):
+        x = w[a:b] if b is None else w[(w.index >= pd.Timestamp(a)) & (w.index < pd.Timestamp(b))]
+        btc, cash, inpos, trades, ev = 1 - BREAK_CORE, 0.0, True, 0, []
+        for t in x.index:
+            px = float(x.at[t, "c"])
+            if inpos and (not above[t]) and prev[t]:
+                cash, btc, inpos = btc * px, 0.0, False
+                trades += 1
+                ev.append(("sell", t, px, "first weekly close below the 50W"))
+            elif not inpos and (above[t] or x.at[t, "score"] <= BREAK_VALUE):
+                btc, cash, inpos = cash / px, 0.0, True
+                trades += 1
+                ev.append(("buy", t, px, "weekly close above the 50W" if above[t] else
+                           f"deep-value signal, score {BREAK_VALUE} or lower"))
+        end = float(x["c"].iloc[-1])
+        return BREAK_CORE + btc + cash / end, trades, inpos, ev
+
+    total, trades, inpos, ev = run(start)
+    per = [run(a, b)[0] for a, b in periods]
+    last = w.iloc[-1]
+    return dict(total=total, trades=trades, per=per, inpos=inpos, ev=ev, close=float(last["c"]), ma=float(last["s50"]),
+                date=w.index[-1], value=bool(last["score"] <= BREAK_VALUE))
+
+
 def cycle_monitor(ind, fng, bg=None):
     """Tests of whether the four-year cycle is still behaving as before. Each returns ok / watch / break / pending."""
     p, last = ind["price"], ind["last"]
@@ -981,9 +1019,10 @@ def monitor_history(ind, fng, start="2015-06-01"):
 MODE_TEXT = {"intact": "Cycle intact: follow the plan. Dates and triggers both act.",
              "caution": "Caution: 1-2 tests broken. The plan still runs; check the red tests monthly and add no money "
                         "outside the plan.",
-             "break": "CYCLE-BREAK MODE: 3 or more tests broken. Dates no longer act on their own. Sell only on the "
-                      "blow-off or trend-break triggers, buy only on valuation triggers, and keep 25% of your BTC as a "
-                      "core you don't sell."}
+             "break": "CYCLE-BREAK MODE: 3 or more tests broken. Dates no longer act on their own. Keep 25% of your BTC "
+                      "as a core you never sell. The other 75% follows the 50-week average: sell it on the first weekly "
+                      "close below the 50W, buy it back on a weekly close above the 50W or earlier if the score falls "
+                      "to 0.08 (deep value). Blow-off levels may still sell into a spike."}
 
 
 def blowoff_trades(ind, hi, lo):
@@ -2204,7 +2243,19 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
           "cycle with the last three. You get an email when a test turns red or the mode changes.")
     mrows = "".join(f'<tr><td><b>{r["name"]}</b><br>{STATUS_CHIP[r["status"]]}</td><td>{r["now"]}<br>'
                     f'<span class="dim">{r["rule"]}</span></td></tr>' for r in mon_rows)
+    br = break_rule(PW)
+    br_last = br["ev"][-1] if br["ev"] else None
+    br_pos = ("in BTC" if br["inpos"] else "in cash") + (f" since {br_last[1]:%d %b %Y} ({br_last[0]} at {usd(br_last[2])}, "
+                                                         f"{br_last[3]})" if br_last else "")
+    break_html = f"""<div class="verdict plan"><b>If break mode turns on: the 50-week rule.</b> Keep a 25% core. The other
+75% sells on the first weekly close below the 50-week average and buys back on a weekly close above it, or earlier if the
+score falls to {BREAK_VALUE}. Now: weekly close {usd(br['close'])}, {_neg(f"{br['close'] / br['ma'] - 1:+.0%}")} vs the 50W
+({usd(br['ma'])}); the rule's position: {br_pos}. Replayed on 2013-{br['date']:%Y} with the point-in-time score, it ended
+with {br['total']:.1f}x the BTC of just holding ({br['trades']} trades; each 4-year period
+{min(br['per']):.2f}-{max(br['per']):.2f}x). Only used in break mode: while the cycle holds, the date plan above does
+better (about 3.5x per cycle).</div>"""
     body.append(f"""<section id="monitor-table">{mode_banner}
+{break_html}
 <div class="tablewrap"><table class="plan timing"><thead><tr><th>Test</th><th>Now, and what counts as a break</th></tr></thead>
 <tbody>{mrows}</tbody></table></div>
 <h3>What to do</h3>
@@ -2804,6 +2855,10 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
                   "net": {"id": f"net-{nh.year}", "armed": nm_next["armed"], "fired": nm_next["fire"] is not None,
                           "armed_on": str(nm_next["armed_on"].date()) if nm_next["armed_on"] is not None else None,
                           "high": nm_next["high"], "stop": nm_next["stop"], "arm": NET_ARM, "drop": NET_DROP},
+                  "break_rule": {"inpos": br["inpos"], "close": br["close"], "ma50": br["ma"],
+                                 "event": ({"id": f"break50-{br['ev'][-1][1]:%Y-%m-%d}", "side": br["ev"][-1][0],
+                                            "date": f"{br['ev'][-1][1]:%Y-%m-%d}", "price": br["ev"][-1][2],
+                                            "why": br["ev"][-1][3]} if br["ev"] else None)},
                   "monitor": {"mode": mon["mode"], "breaks": mon["breaks"], "watch": mon["watch"], "tests": {r["id"]: {"status": r["status"], "name": r["name"], "now": r["now"],
                                                           "rule": r["rule"]} for r in mon_rows}}}
     SITE.mkdir(exist_ok=True)

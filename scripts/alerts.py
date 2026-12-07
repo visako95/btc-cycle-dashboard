@@ -141,6 +141,20 @@ def main():
         state["monitor"] = {k: v["status"] for k, v in tests.items()}
         state["mode"] = mon.get("mode")
 
+    # Cycle-break mode rule (07 Dec 2026): in break mode, 75% follows the 50-week average, 25% core is never sold.
+    br = plan.get("break_rule") or {}
+    bev = br.get("event")
+    if break_mode and bev and bev["id"] not in state.get("notified", []):
+        recent = (today - datetime.strptime(bev["date"], "%Y-%m-%d").date()).days <= 14
+        if recent:
+            verb = "SELL 75% (keep your 25% core)" if bev["side"] == "sell" else "BUY BACK the 75%"
+            events.append((bev["id"], f"{'🔴' if bev['side'] == 'sell' else '🟢'} Break mode: {verb}",
+                           f"@{owner} Cycle-break mode is on, so the 50-week rule acts.\n\n- Signal: {bev['why']} "
+                           f"on {bev['date']} at {money(bev['price'])}\n- 50-week average now: {money(br.get('ma50'))}\n\n"
+                           "Spot only, no leverage. Act on this signal now, then close this issue.\n\n"
+                           f"Dashboard: {mon_site}"))
+        state.setdefault("notified", []).append(bev["id"])
+
     failed = 0
     # Data check (07 Dec 2026): every alert says whether the data behind it is fresh and cross-checked,
     # so a stalled or wrong feed can never produce an unflagged buy or sell email.
