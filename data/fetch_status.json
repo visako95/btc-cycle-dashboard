@@ -100,16 +100,16 @@
   },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 4h ago",
+    "skipped": "fetched 5h ago",
     "rows": 2512,
     "first": "2020-01-21",
     "last_date": "2026-12-06"
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 4h ago (credit guard)",
+    "skipped": "fetched 5h ago (credit guard)",
     "last_date": "2026-12-06",
     "rows": 31
   },
-  "fetched_utc": "2026-12-07 17:32"
+  "fetched_utc": "2026-12-07 18:42"
 }
