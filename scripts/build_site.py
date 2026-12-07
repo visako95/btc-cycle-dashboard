@@ -127,6 +127,40 @@ def exp_pct(s, minp=730):
     return s.expanding(min_periods=minp).rank(pct=True)
 
 
+QFIT_CACHE = "quantile_fits_pit.json"   # in data/: one set of 99 quantile fits per quarter, from data before it
+
+
+def pit_qpos(p, start="2012-01-01"):
+    """Share of the 99 power-law quantile lines below the price, with lines refitted every quarter on weekly closes
+    known before that quarter. Fits are cached (they never change once a quarter has started)."""
+    w = p.resample("W-SUN").last().dropna()
+    w = w[w.index <= p.index[-1]]
+    qx, qy = np.log10((w.index - G0).days.values), np.log10(w.values)
+    path = DATA / QFIT_CACHE
+    cache = json.loads(path.read_text()) if path.exists() else {}
+    starts = pd.date_range(start, p.index[-1], freq="QS")
+    changed = False
+    for t in starts:
+        k = str(t.date())
+        if k not in cache:
+            m = w.index < t
+            cache[k] = [list(qfit(qx[m], qy[m], q)) for q in QS_FINE]
+            changed = True
+    if changed:
+        path.write_text(json.dumps(cache))
+    out = pd.Series(np.nan, index=p.index)
+    for i, t in enumerate(starts):
+        nxt = starts[i + 1] if i + 1 < len(starts) else p.index[-1] + pd.Timedelta(days=1)
+        seg = p[(p.index >= t) & (p.index < nxt)]
+        if seg.empty:
+            continue
+        fits = np.array(cache[str(t.date())])
+        dx = np.log10((seg.index - G0).days.values)
+        lines = fits[:, 0][:, None] + fits[:, 1][:, None] * dx[None, :]
+        out[seg.index] = (np.log10(seg.values)[None, :] >= lines).mean(axis=0)
+    return out
+
+
 def compute(btc):
     p = btc["PriceUSD"].dropna()
     last = p.index[-1]
@@ -159,7 +193,10 @@ def compute(btc):
     ind["qfits"] = {q: qfit(qx, qy, q) for q in QS_FINE}
     dx = np.log10((p.index - G0).days.values)
     lines = np.vstack([ind["qfits"][q][0] + ind["qfits"][q][1] * dx for q in QS_FINE])
-    ind["qpos"] = pd.Series((np.log10(p.values)[None, :] >= lines).mean(axis=0), index=p.index)
+    ind["qpos_full"] = pd.Series((np.log10(p.values)[None, :] >= lines).mean(axis=0), index=p.index)
+    # Point-in-time quantile position (option 2, 07 Dec 2026): each quarter uses fits from data before it only,
+    # so the score, every backtest and every past-cycle marker see what was knowable on the day.
+    ind["qpos"] = pit_qpos(p)
     qext = pd.date_range(p.index[0], last + pd.Timedelta(days=548), freq="D")
     ex = np.log10((qext - G0).days.values)
     ind["qbands"] = pd.DataFrame({q: 10 ** (ind["qfits"][q][0] + ind["qfits"][q][1] * ex) for q in QS_SHOW}, index=qext)
@@ -416,6 +453,31 @@ def exit_steps(ind, halving):
     for st in out:
         st["price"] = at(p, st["when"]) if st["fired"] else None
     return out
+
+
+def sell_reality(ind):
+    """Option 1 findings, computed live: how the sell rule did on time vs with the top up to 60 days early or late,
+    the peak 20-week multiples per cycle, and the two sell-date clocks for the next top (halving vs cycle low)."""
+    p, ext = ind["price"], ind["ext20w"]
+    on, allv = [], []
+    for h, pk in zip(HALVINGS, PEAKS[1:]):
+        for sh in (-60, -30, 0, 30, 60):
+            st = exit_steps(ind, pd.Timestamp(h) + pd.Timedelta(days=sh))
+            if not all(x["fired"] for x in st):
+                continue
+            v = sum(x["share"] * x["price"] for x in st) / 100 / at(p, pk)
+            allv.append(v)
+            if sh == 0:
+                on.append(v)
+    mult = [float(ext[pd.Timestamp(h) + pd.Timedelta(days=365):pd.Timestamp(h) + pd.Timedelta(days=600)].max())
+            for h in HALVINGS]
+    lp = [(pd.Timestamp(pk) - pd.Timestamp(lo)).days for lo, pk in zip(BOTTOMS[1:], PEAKS[2:])]
+    low_days = int(round(np.mean(lp)))
+    lo_d = ind["cycle_low"][0]
+    return dict(on=np.mean(on) if on else np.nan, stress=np.mean(allv) if allv else np.nan,
+                worst=min(allv) if allv else np.nan, mult=mult, low_days=low_days, lp=lp,
+                low_clock=lo_d + pd.Timedelta(days=low_days), low_date=lo_d,
+                halving_clock=ind["next_halving"] + pd.Timedelta(days=SELL_DAY))
 
 
 def buy_steps(ind, halving, lad):
@@ -1784,8 +1846,7 @@ Every cell also shows the direction against 4 weeks earlier: ▲ moving towards 
 <h3>How the count built up before past lows</h3>
 {html_fig(fig, "bottom-fig")}
 <p class="how">Top: weekly close, green triangles at the 2018 and 2022 lows. Bottom: how many bottom conditions were hit each
-week, using only data known that week (one small exception: the power-law part of our risk score is fitted on
-all history). Dotted line: today's count. {". ".join(lead)}.</p>
+week, using only data known that week. Dotted line: today's count. {". ".join(lead)}.</p>
 <p class="how">Sources: Coin Metrics (price, MVRV, miner income, hashrate), Bitstamp (volume), alternative.me (Fear &amp; Greed),
 FRED (dollar, yields), gold from PAXG on Kraken and, before Oct 2019, monthly averages (so the 2018 gold cell is approximate),
 DefiLlama (stablecoins). Every row updates daily; a reading older than its limit shows "stale" instead of a value.
@@ -1970,6 +2031,17 @@ def build():
     bt = plan_backtest(ind)
     sells_bt = ", ".join(f"{y} {r:.0%}" for k, y, r in bt if k == "sell")
     buys_bt = ", ".join(f"{y} {r:.2f}x" for k, y, r in bt if k == "buy")
+    sr = sell_reality(ind)
+    gap = (sr["low_clock"] - sr["halving_clock"]).days
+    reality_html = f"""<div class="verdict plan"><b>Reality check (audit, Dec 2026).</b> The price levels have stopped firing:
+the peak 20-week multiple fell from {sr['mult'][0]:.1f}x (2013) to {sr['mult'][1]:.1f}x, {sr['mult'][2]:.2f}x and
+{sr['mult'][3]:.2f}x (2025), so 2021 and 2025 sold on the date. In practice this is a date rule. On past cycles it got
+{sr['on']:.0%} of the peak close with the top on time, but about {sr['stress']:.0%} on average if the top came up to 60 days
+early or late (worst {sr['worst']:.0%}). Two clocks for the next top: <b>halving clock</b> (halving + {SELL_DAY} days, what
+the rule uses) {sr['halving_clock']:%d %b %Y}; <b>low clock</b> (cycle low + {sr['low_days']:,} days; the last three tops
+came {', '.join(f'{x:,}' for x in sr['lp'])} days after their lows) {sr['low_clock']:%d %b %Y}, from the low so far on
+{sr['low_date']:%d %b %Y}. Gap: {abs(gap)} days. Decision point at the 2028 halving: if the low still holds and the
+clocks still differ by more than about 3 weeks, split the date sale between them.</div>"""
     wkl = ind["weekly"].dropna().iloc[-1]
     band_txt = "above" if wkl["close"] > max(wkl["sma20w"], wkl["ema21w"]) else (
         "below" if wkl["close"] < min(wkl["sma20w"], wkl["ema21w"]) else "inside")
@@ -2021,6 +2093,7 @@ left, in case the top comes early (2013 topped on day 371). Near-miss net (rule 
 {NET_ARM}x its 20-week average inside the window, a daily close {NET_DROP:.0%} below the highest close since sells
 everything left, in case a blow-off tops just short of {BUBBLE_1}x. {net_txt} {ext_txt}
 A price target may bring a step forward, never hold it back.</p>
+{reality_html}
 {plan_table(nxt_sell)}
 <h3>Then: buy back at the following bear market low (buy plan v2)</h3>
 <p class="how">Buy window {nxt_buy[0]["opens"]:%d %b %Y} to {nxt_buy[-1]["latest"]:%d %b %Y} (the second half of the
@@ -2031,6 +2104,7 @@ back-test: <a href="#buyplan">buy plan v2</a>.</p>
 </section>"""
     plan_status = (f"Price is {ind['ext20w'].iloc[-1]:.2f}x its 20-week average; the last weekly close is {band_txt} "
                    f"the support band. Replayed on past cycles, the sell steps averaged {sells_bt} of the peak close "
+                   f"(top on time; about {sr['stress']:.0%} on average if the top came up to 60 days early or late) "
                    f"and the buy steps {buys_bt} the cycle low.")
     zone_note = (f"Green zone (score up to {LOW_ZONE}): where the last three lows formed. Red zone (from {TOP_ZONE}): "
                  "where the last three tops formed.")
