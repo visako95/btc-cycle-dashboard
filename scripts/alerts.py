@@ -142,6 +142,20 @@ def main():
         state["mode"] = mon.get("mode")
 
     failed = 0
+    # Data check (07 Dec 2026): every alert says whether the data behind it is fresh and cross-checked,
+    # so a stalled or wrong feed can never produce an unflagged buy or sell email.
+    dc = plan.get("data_check") or {}
+    warn = []
+    if dc.get("stale"):
+        warn.append("stale data: " + "; ".join(dc["stale"]))
+    if (dc.get("price_diff_pct") or 0) > 2:
+        warn.append(f"Coin Metrics and Kraken closes differ by {dc['price_diff_pct']}%")
+    check = ("\n\n⚠️ **Data check failed** (" + "; ".join(warn) + "). Check the price on an exchange and the "
+             "dashboard warnings before acting." if warn else
+             "\n\n✔️ Data check: all sources fresh, price matches Kraken within 2%. Still confirm the price on your "
+             "exchange before acting.")
+    events = [(eid, title, body + check) for eid, title, body in events]
+
     for eid, title, body in events:
         if not token or not repo:
             print(f"[dry run] {title}")

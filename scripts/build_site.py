@@ -11,6 +11,7 @@ import plotly.graph_objects as go
 import plotly.io as pio
 from plotly.subplots import make_subplots
 
+from freshness import stale as stale_sources
 from cycle_dates import (BOTTOMS, CYCLE_COLOURS, GENESIS, HALVINGS, HEIGHT_BEFORE_DATA, MIDTERM_YEARS,
                          NEXT_HALVING_EST, NEXT_HALVING_HEIGHT, PEAKS, SEPT_MIDTERM_HIKES)
 
@@ -51,6 +52,7 @@ LOW_ZONE, TOP_ZONE = 0.15, 0.50  # score bands: past lows read 0.05-0.10, past t
 QS_FINE = [round(q, 2) for q in np.arange(0.01, 1.0, 0.01)]
 QS_SHOW = [0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99]
 BUBBLE_1, BUBBLE_2 = 2.5, 3.1  # blow-off sell steps (50% each): price / 20-week average
+SPX_PUBLIC = False  # S&P 500 via FRED: "reproduction ... prohibited" without S&P permission (audit 07 Dec 2026)
 CQ_PUBLIC = False  # CryptoQuant free plan is personal-use: data is collected but not published (06 Dec 2026)
 BLOWOFF = 2.0    # blow-off watch level on the bubble chart
 
@@ -1428,7 +1430,7 @@ BC_TREND = {
     "Realized price (MVRV)": (0.01, lambda v: f"{v:.2f}"),
     "Puell multiple (miner income)": (0.01, None),
     "Hash ribbon (miner capitulation)": (0.005, None),
-    "Risk score (ours, free)": (0.003, None),
+    "Risk score (ours, not Cowen's)": (0.003, None),
     "Fear &amp; Greed": (1.0, None),
     "US dollar (broad index)": (0.1, None),
     "10-year yield": (0.03, None),
@@ -1517,7 +1519,7 @@ def bc_rows(ind, W, wk, d):
     else:
         add("On-chain", "Hash ribbon (miner capitulation)", "30-day hashrate below 60-day, last 60 days", None, "le",
             1.0, lambda v: f"{v:.2f}")
-    add("On-chain", "Risk score (ours, free)", "≤ 0.08 (buy step 3)", ind["score"], "le", 0.08, lambda v: f"{v:.3f}")
+    add("On-chain", "Risk score (ours, not Cowen's)", "≤ 0.08 (buy step 3)", ind["score"], "le", 0.08, lambda v: f"{v:.3f}")
     # Sentiment
     fng = d.get("fng")
     add("Sentiment", "Fear &amp; Greed", "≤ 12", fng["value"] if fng is not None else None, "le", 12,
@@ -1680,6 +1682,8 @@ def bottom_checklist_html(ind, W, wk, d):
             else:
                 tag = (f"since {fh:%d %b}" if c["live"] else f"first {fh:%b %Y}, {_mo(c['low'], fh)} mo after")
         when = f" ({dt:%d %b})" if c["live"] and (today - dt).days > 2 and r["freq"] == "D" else ""
+        if c["live"] and r["freq"] == "W" and dt > ind["last"]:
+            when = " (week so far)"
         tcls, trend = bc_trend(r, dt, v, cl == "hit")
         if r["kind"] == "cond" and tcls:
             c["mom"][tcls] += 1
@@ -1780,11 +1784,15 @@ Every cell also shows the direction against 4 weeks earlier: ▲ moving towards 
 <h3>How the count built up before past lows</h3>
 {html_fig(fig, "bottom-fig")}
 <p class="how">Top: weekly close, green triangles at the 2018 and 2022 lows. Bottom: how many bottom conditions were hit each
-week (using only data known that week). Dotted line: today's count. {". ".join(lead)}.</p>
+week, using only data known that week (one small exception: the power-law part of our risk score is fitted on
+all history). Dotted line: today's count. {". ".join(lead)}.</p>
 <p class="how">Sources: Coin Metrics (price, MVRV, miner income, hashrate), Bitstamp (volume), alternative.me (Fear &amp; Greed),
 FRED (dollar, yields), gold from PAXG on Kraken and, before Oct 2019, monthly averages (so the 2018 gold cell is approximate),
-DefiLlama (stablecoins). Cowen's ITC risk levels and Google search interest are left out: there is no free source that can be
-published. Our own free risk score stands in for Cowen's. Context only: none of these rows triggers a buy or a sell.</p></section>"""
+DefiLlama (stablecoins). Every row updates daily; a reading older than its limit shows "stale" instead of a value.
+Cowen's ITC risk levels are not used anywhere on this page: they sit behind his paid login, with no feed we may use or publish.
+The "risk score" row is our own formula from Coin Metrics data (power-law position, Mayer multiple, 1-year return, MVRV,
+MVRV Z-score, Puell), not Cowen's, and its values differ from his. Google search interest is left out (no reliable free feed).
+Context only: none of these rows triggers a buy or a sell.</p></section>"""
 
 
 EXIT_JS = Path(__file__).with_name("exit_planner.js")
@@ -2255,7 +2263,7 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
             fig, f"200D {usd(ind['sma200d'].iloc[-1])}, 50W {usd(ind['sma50w'].iloc[-1])}, 200W "
                  f"{usd(ind['sma200w'].iloc[-1])} (price {ind['vs_200w'].iloc[-1]:+.0%} vs 200W).")
 
-    if lic is not None and "SP500" in lic:
+    if SPX_PUBLIC and lic is not None and "SP500" in lic:
         spx = lic["SP500"].dropna()
         ratio = (p.reindex(spx.index) / spx).dropna()
         fig = go.Figure()
@@ -2639,10 +2647,14 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
     # ===== notes =====
     price_age = (pd.Timestamp(datetime.now(timezone.utc).date()) - last).days
     onchain_last = ind["mvrv"].index[-1] if "mvrv" in ind else None
-    if price_age > 3:
-        notes.append(f"Price data is {price_age} days old. Check the Actions tab on GitHub.")
-    if onchain_last is not None and (last - onchain_last).days > 7:
-        notes.append(f"On-chain data (MVRV, realised price) ends {onchain_last:%d %b %Y}.")
+    # Stale-data guard (07 Dec 2026): every source checked against its own age limit (scripts/freshness.py).
+    for r in sorted(stale_sources(DATA, datetime.now(timezone.utc).date()), key=lambda r: not r["critical"]):
+        when = "no data" if r["last"] is None else f"last value {r['last']:%d %b %Y}, {r['age']} days old"
+        notes.append(f"{'⚠ Stale data' if r['critical'] else 'Behind'}: {r['label']} ({when}; limit {r['limit']} days). "
+                     "Readings that use it may be out of date.")
+    sc_last = ind["score"].index[-1]
+    if (last - sc_last).days > 1:
+        notes.append(f"The risk score is from {sc_last:%d %b %Y} because on-chain data is behind the price.")
     if any(k.startswith("fred_") and isinstance(v, dict) and not v.get("ok") for k, v in status.items()):
         notes.append("Macro data (FRED) did not update; liquidity charts may be old.")
     for k, v in status.items():
@@ -2655,7 +2667,10 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
 
     # Machine-readable plan state for the alert job, and a daily log of what the page showed.
     ser = lambda st: {k: (v.strftime("%Y-%m-%d") if isinstance(v, pd.Timestamp) else v) for k, v in st.items()}  # noqa: E731
+    stale_now = [r["label"] + (" (no data)" if r["last"] is None else f" ({r['age']} days old)")
+                 for r in stale_sources(DATA, datetime.now(timezone.utc).date())]
     plan_state = {"date": str(last.date()), "price": float(p.iloc[-1]), "score": round(sc, 3),
+                  "data_check": {"stale": stale_now, "price_diff_pct": (pc or {}).get("max_diff_pct")},
                   "zone": "low" if sc <= LOW_ZONE else "top" if sc >= TOP_ZONE else "mid",
                   "next_halving": str(nh.date()), "steps": [ser(st) for st in cur_buy + nxt_sell + nxt_buy],
                   "dca": dca_state(PW, nxt_buy, last),
