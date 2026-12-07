@@ -144,7 +144,7 @@ def pit_qpos(p, start="2012-01-01"):
     changed = False
     for t in starts:
         k = str(t.date())
-        if k not in cache:
+        if k not in cache or len(cache[k]) != len(QS_FINE):   # recompute if missing or made with other quantiles
             m = w.index < t
             cache[k] = [list(qfit(qx[m], qy[m], q)) for q in QS_FINE]
             changed = True
@@ -1928,14 +1928,15 @@ def exit_planner(ind, btc, macro, low_v, ecb=None):
         cycles.append(dict(year=yr, low=round(at(p, lo), 4), peak=round(at(p, pk), 2), backstop=round(at(p, bdate), 2),
                            v3=round(v3[yr], 4), close=[round(float(x), 2) for x in cl.values],
                            score=[None if pd.isna(x) else round(float(x), 3) for x in sc.values]))
-    eur = None   # ECB reference rate first (daily); FRED's copy (about two weeks behind) only as a backup
+    eur = None   # ECB reference rate (daily); FRED's copy (about two weeks behind) only if it is fresher
+    cands = []
     if ecb is not None and "usd_per_eur" in ecb and ecb["usd_per_eur"].notna().any():
-        e = ecb["usd_per_eur"].dropna()
-        eur = dict(rate=round(float(e.iloc[-1]), 4), date=f"{e.index[-1]:%d %b %Y}", src="ECB reference rate")
-    elif macro is not None and "DEXUSEU" in macro and macro["DEXUSEU"].notna().any():
-        e = macro["DEXUSEU"].dropna()
-        eur = dict(rate=round(float(e.iloc[-1]), 4), date=f"{e.index[-1]:%d %b %Y}",
-                   src="FRED copy of the ECB rate (ECB feed unavailable)")
+        cands.append((ecb["usd_per_eur"].dropna(), "ECB reference rate"))
+    if macro is not None and "DEXUSEU" in macro and macro["DEXUSEU"].notna().any():
+        cands.append((macro["DEXUSEU"].dropna(), "FRED copy of the ECB rate (ECB feed behind)"))
+    if cands:
+        e, src = max(cands, key=lambda c: c[0].index[-1])   # ties keep the ECB feed (listed first)
+        eur = dict(rate=round(float(e.iloc[-1]), 4), date=f"{e.index[-1]:%d %b %Y}", src=src)
     data = dict(price=round(float(p.iloc[-1]), 2), low=round(low_v, 2), peak_default=int(round(at(p, PEAKS[-1]), -3)),
                 prev_peak=round(at(p, PEAKS[-1]), 2),
                 multiples=[round(at(p, pk) / at(p, lo), 1) for lo, pk in zip(BOTTOMS, PEAKS[1:])],
@@ -2828,7 +2829,8 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
                 str(cq.index.max().date()) if cq is not None and not cq.empty
                 else ("n/a: " + str(cqs.get("error", ""))[:60] if cqs else "n/a")))
     for lab, key_ in (("Coinalyze (funding, OI, liquidations)", "coinalyze"), ("Kraken PAXG (gold)", "gold_paxg"),
-                      ("DefiLlama (stablecoins)", "stablecoins_defillama"), ("Deribit (DVOL)", "dvol_deribit")):
+                      ("DefiLlama (stablecoins)", "stablecoins_defillama"), ("Deribit (DVOL)", "dvol_deribit"),
+                      ("ECB euro reference rate", "ecb_eurusd"), ("Bitstamp (daily candles)", "ohlc_bitstamp")):
         v = status.get(key_, {})
         src.append((lab, v.get("last_date") or ("n/a: " + str(v.get("error", ""))[:60] if v else "n/a")))
     src.append(("alternative.me Fear & Greed", status.get("fear_greed", {}).get("last_date", "n/a")))
@@ -2921,7 +2923,7 @@ table.timing td:last-child {{ white-space:normal; }}
 .seg {{ display:inline-flex; border:1px solid #3a3a3a; border-radius:8px; overflow:hidden; }}
 .bc {{ margin:8px 0 10px; }}
 .bc-row {{ display:grid; grid-template-columns:minmax(112px,1.15fr) repeat(3,1fr); gap:4px; margin-bottom:4px; }}
-.bc-headrow {{ position:sticky; top:44px; z-index:3; background:{SURF}; padding:3px 0; }}
+.bc-headrow {{ position:sticky; top:46px; z-index:3; background:{SURF}; padding:3px 0; }}
 .bc-name {{ font-size:13px; padding:4px 2px; line-height:1.25; }}
 .bc-name small, .bc-col small, .bc-sum small {{ display:block; color:{TEXT2}; font-size:11px; font-weight:normal; line-height:1.25; }}
 .bc-col {{ background:#262626; border-radius:8px; padding:5px 6px; font-size:12.5px; text-align:center; }}
