@@ -1418,6 +1418,44 @@ Dashed green line = the level a weekly close must beat now ({usd(need)}).</p></d
 
 # ---------- bottom checklist ----------
 BC_CLASS = ((1.0, "hit"), (0.8, "close"), (0.5, "way"), (0.0, "far"))
+# Four-week trend on live cells: (change that counts as "flat", short formatter for the old reading).
+# tol None = no trend (cycle timing only moves forward).
+BC_TREND = {
+    "Weekly RSI": (1.0, None),
+    "200-week average": (0.01, lambda v: _neg(f"{v - 1:+.0%}")),
+    "Capitulation volume": (0.1, None),
+    "Cycle timing": (None, None),
+    "Realized price (MVRV)": (0.01, lambda v: f"{v:.2f}"),
+    "Puell multiple (miner income)": (0.01, None),
+    "Hash ribbon (miner capitulation)": (0.005, None),
+    "Risk score (ours, free)": (0.003, None),
+    "Fear &amp; Greed": (1.0, None),
+    "US dollar (broad index)": (0.1, None),
+    "10-year yield": (0.03, None),
+    "2-year yield (peak Fed rates)": (0.03, None),
+    "Gold turned up first": (0.25, None),
+    "Weekly close above the band": (0.01, None),
+    "Golden cross": (0.003, None),
+    "Back above realized price": (0.01, None),
+    "Stablecoin supply rising": (0.2, None),
+}
+
+
+def bc_trend(r, dt, v, hit):
+    """Live cells: is the reading moving towards the target (or deeper past it) compared with 4 weeks earlier?"""
+    if r["tol"] is None:
+        return ""
+    d0, v0 = bc_value(r, dt - pd.Timedelta(days=28))
+    if d0 is None or np.isnan(v0) or d0 >= dt:
+        return ""
+    move = (v0 - v) if r["op"] == "le" else (v - v0)
+    if abs(move) < r["tol"]:
+        cls, txt = "flat", "■ flat"
+    elif move > 0:
+        cls, txt = "up", "▲ stronger" if hit else "▲ nearer"
+    else:
+        cls, txt = "down", "▼ weakening" if hit else "▼ further away"
+    return f'<span class="bc-t {cls}">{txt}, 4 wk ago {r["sfmt"](v0)}</span>'
 
 
 def _neg(txt):
@@ -1526,6 +1564,8 @@ def bc_rows(ind, W, wk, d):
             (s / s.rolling("56D").min() - 1) * 100, "ge", 1.0, lambda v: f"+{v:.1f}%", kind="conf")
     for r in rows:
         r["ok"], r["prox"] = (lambda v, r=r: ok(r, v)), (lambda v, r=r: prox(r, v))
+        r["tol"], r["sfmt"] = BC_TREND.get(r["name"], (abs(r["tgt"]) * 0.02, None))
+        r["sfmt"] = r["sfmt"] or r["fmt"]
     return rows
 
 
@@ -1638,8 +1678,9 @@ def bottom_checklist_html(ind, W, wk, d):
             else:
                 tag = (f"since {fh:%d %b}" if c["live"] else f"first {fh:%b %Y}, {_mo(c['low'], fh)} mo after")
         when = f" ({dt:%d %b})" if c["live"] and (today - dt).days > 2 and r["freq"] == "D" else ""
+        trend = bc_trend(r, dt, v, cl == "hit") if c["live"] else ""
         return cl, (f'<div class="bc-cell {cl}"><span class="bc-v">{r["fmt"](v)}{when}</span>'
-                    f'<span class="bc-p">{mark}</span><span class="bc-f">{tag}</span></div>')
+                    f'<span class="bc-p">{mark}</span><span class="bc-f">{tag}</span>{trend}</div>')
 
     out, group, counts = [], None, [{k: 0 for k in ("hit", "close", "way", "far", "na", "conf")} for _ in cols]
     ncond = sum(r["kind"] == "cond" for r in rows)
@@ -1719,7 +1760,9 @@ def bottom_checklist_html(ind, W, wk, d):
     return f"""<section id="bottom"><h3>Bottom checklist: this bear market next to the 2018 and 2022 lows</h3>
 <p class="how">Each cell is the reading <b>on that day</b>: the day of the low for 2018 and 2022, today for the live column.
 The percentage is how close it is to the target (100% = hit ✓). "First" is when the row was first hit in that bear market.
-Most rows hit months before the actual low, so a high count says "deep bear", not "the low is today".</p>
+Most rows hit months before the actual low, so a high count says "deep bear", not "the low is today".
+Live cells also show the direction against 4 weeks ago: ▲ moving towards the target (or deeper past it), ▼ moving away
+(or weakening after a hit), ■ about the same.</p>
 <div class="bc-legend"><span class="bc-cell hit">hit</span><span class="bc-cell close">80-99%</span><span class="bc-cell way">50-79%</span><span class="bc-cell far">under 50%</span><span class="bc-cell na">no data</span></div>
 <div class="bc"><div class="bc-row bc-headrow"><div class="bc-name"></div>{head}</div>
 {''.join(out)}
@@ -2736,6 +2779,11 @@ table.timing td:last-child {{ white-space:normal; }}
 .bc-cell .bc-v {{ display:block; font-weight:600; }}
 .bc-cell .bc-p {{ position:absolute; top:5px; right:6px; font-size:11px; font-weight:700; }}
 .bc-cell .bc-f {{ display:block; font-size:10.5px; opacity:.9; margin-top:2px; }}
+.bc-t {{ display:inline-block; margin-top:4px; font-size:10.5px; font-weight:600; background:rgba(0,0,0,0.34);
+  border-radius:6px; padding:1px 6px; }}
+.bc-t.up {{ color:#b4f5c0; }}
+.bc-t.down {{ color:#ffc0c0; }}
+.bc-t.flat {{ color:#e0e0e0; }}
 .bc-cell.hit {{ background:#1e7a34; }}
 .bc-cell.close {{ background:#2c66ad; }}
 .bc-cell.way {{ background:#8a5f0a; }}
