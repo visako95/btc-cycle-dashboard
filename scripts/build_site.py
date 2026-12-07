@@ -1416,6 +1416,325 @@ that came at or near the last lows.</div>
 Dashed green line = the level a weekly close must beat now ({usd(need)}).</p></div>"""
 
 
+# ---------- bottom checklist ----------
+BC_CLASS = ((1.0, "hit"), (0.8, "close"), (0.5, "way"), (0.0, "far"))
+
+
+def _neg(txt):
+    return txt.replace("-", "−")
+
+
+def bc_rows(ind, W, wk, d):
+    """Rows of the bottom checklist. Each row: a reading series in its native frequency (W = week-end labels),
+    a test against a fixed target, and a proximity (target ÷ reading, capped at 100%)."""
+    p, btc, macro = ind["price"], d["btc"], d.get("macro")
+    rows = []
+
+    def add(group, name, target, s, op, tgt, fmt, freq="D", stale=7, kind="cond", start=None):
+        if s is None:
+            s = pd.Series(dtype=float)
+        s = s.replace([np.inf, -np.inf], np.nan).dropna()
+        if start is not None:
+            s = s[start:]
+        rows.append(dict(group=group, name=name, target=target, s=s, op=op, tgt=tgt, fmt=fmt, freq=freq,
+                         stale=stale, kind=kind))
+
+    def ok(r, v):
+        if np.isnan(v):
+            return False
+        return v <= r["tgt"] if r["op"] == "le" else v >= r["tgt"]
+
+    def prox(r, v):
+        if np.isnan(v):
+            return np.nan
+        if r["op"] == "le":
+            return 1.0 if v <= r["tgt"] else max(0.0, r["tgt"] / v) if v > 0 else 1.0
+        return 1.0 if v >= r["tgt"] else max(0.0, v / r["tgt"])
+
+    # Price and momentum
+    add("Price and momentum", "Weekly RSI", "≤ 30", W["rsi"], "le", 30, lambda v: f"{v:.0f}", "W")
+    add("Price and momentum", "200-week average", "weekly close below it", W["c"] / W["s200"], "le", 1.0,
+        lambda v: _neg(f"{v - 1:+.1%}" if abs(v - 1) < 0.01 else f"{v - 1:+.0%}") + (" below" if v < 1 else " above"), "W")
+    vol = wk["volume"].dropna()
+    vr = (vol / vol.rolling(20).mean().shift(1)).rolling(8).max()
+    add("Price and momentum", "Capitulation volume", "a week ≥ 2x its 20-week average, last 8 weeks", vr, "ge", 2.0,
+        lambda v: f"{v:.1f}x", "W")
+    hdays = pd.Series(np.nan, index=pd.date_range(HALVINGS[0], p.index[-1], freq="D"))
+    for h in HALVINGS:
+        m = hdays.index >= pd.Timestamp(h)
+        hdays[m] = (hdays.index[m] - pd.Timestamp(h)).days
+    add("Price and momentum", "Cycle timing", "day 850-1060 after the halving", hdays, "ge", 850,
+        lambda v: f"day {v:.0f}" + (" (window passed)" if v > 1060 else ""))
+    # On-chain
+    if "mvrv" in ind:
+        add("On-chain", "Realized price (MVRV)", "price below it, MVRV ≤ 1", ind["mvrv"], "le", 1.0,
+            lambda v: f"{v:.2f}" + _neg(f" ({v - 1:+.0%})"))
+    if "puell" in ind:
+        add("On-chain", "Puell multiple (miner income)", "≤ 0.5", ind["puell"], "le", 0.5, lambda v: f"{v:.2f}")
+    if "HashRate" in btc and btc["HashRate"].notna().sum() > 400:
+        hr = btc["HashRate"].dropna()
+        rib = (hr.rolling(30).mean() / hr.rolling(60).mean()).rolling(60).min()
+        add("On-chain", "Hash ribbon (miner capitulation)", "30-day hashrate below 60-day, last 60 days", rib, "le",
+            1.0, lambda v: f"{v:.2f}", stale=6)
+    else:
+        add("On-chain", "Hash ribbon (miner capitulation)", "30-day hashrate below 60-day, last 60 days", None, "le",
+            1.0, lambda v: f"{v:.2f}")
+    add("On-chain", "Risk score (ours, free)", "≤ 0.08 (buy step 3)", ind["score"], "le", 0.08, lambda v: f"{v:.3f}")
+    # Sentiment
+    fng = d.get("fng")
+    add("Sentiment", "Fear &amp; Greed", "≤ 12", fng["value"] if fng is not None else None, "le", 12,
+        lambda v: f"{v:.0f}")
+    # Macro
+    if macro is not None:
+        def off_high(col, pct):
+            s = macro[col].dropna() if col in macro else pd.Series(dtype=float)
+            if s.empty:
+                return s
+            return (1 - s / s.rolling("182D").max()) * 100 if pct else s.rolling("182D").max() - s
+        add("Macro", "US dollar (broad index)", "≥ 2% off its 6-month high", off_high("DTWEXBGS", True), "ge", 2.0,
+            lambda v: _neg(f"-{v:.1f}%"), stale=16)
+        add("Macro", "10-year yield", "≥ 0.25 pp off its 6-month high", off_high("DGS10", False), "ge", 0.25,
+            lambda v: _neg(f"-{v:.2f} pp"), stale=10)
+        add("Macro", "2-year yield (peak Fed rates)", "≥ 0.25 pp off its 6-month high", off_high("DGS2", False), "ge",
+            0.25, lambda v: _neg(f"-{v:.2f} pp"), stale=10)
+    gold = d.get("gold")
+    gm = read(DATA / "gold_monthly.csv")
+    parts = []
+    if gm is not None:
+        parts.append(gm["gold_usd_monthly_avg"])
+    if gold is not None:
+        parts.append(gold["paxg_usd"])
+        if parts and gm is not None:
+            parts[0] = parts[0][:gold["paxg_usd"].dropna().index[0] - pd.Timedelta(days=1)]
+    if parts:
+        g = pd.concat(parts).sort_index()
+        g = g[~g.index.duplicated(keep="last")]
+        add("Macro", "Gold turned up first", "≥ 5% above its 6-month low", (g / g.rolling("182D").min() - 1) * 100,
+            "ge", 5.0, lambda v: f"+{v:.1f}%")
+    # Recovery confirmations (usually after the low)
+    add("Recovery confirmations", "Weekly close above the band", "close above the support band", W["c"] / W["bh"],
+        "ge", 1.0, lambda v: _neg(f"{v - 1:+.0%}"), "W", kind="conf")
+    add("Recovery confirmations", "Golden cross", "50-day average above 200-day",
+        p.rolling(50).mean() / ind["sma200d"], "ge", 1.0, lambda v: _neg(f"{v - 1:+.1%}"), kind="conf")
+    if "mvrv" in ind:
+        add("Recovery confirmations", "Back above realized price", "MVRV ≥ 1", ind["mvrv"], "ge", 1.0,
+            lambda v: f"{v:.2f}", kind="conf")
+    st = d.get("stables")
+    if st is not None:
+        s = st["stable_usd"].dropna()["2019-01-01":]
+        add("Recovery confirmations", "Stablecoin supply rising", "≥ 1% above its 8-week low",
+            (s / s.rolling("56D").min() - 1) * 100, "ge", 1.0, lambda v: f"+{v:.1f}%", kind="conf")
+    for r in rows:
+        r["ok"], r["prox"] = (lambda v, r=r: ok(r, v)), (lambda v, r=r: prox(r, v))
+    return rows
+
+
+def bc_value(r, t=None):
+    """Reading on day t (the week containing t for weekly rows); t=None means the latest reading."""
+    s = r["s"]
+    if s.empty:
+        return None, np.nan
+    if t is None:
+        return s.index[-1], float(s.iloc[-1])
+    t = pd.Timestamp(t)
+    if r["freq"] == "W":
+        nxt = s[s.index >= t]
+        if len(nxt) and (nxt.index[0] - t).days <= 6:
+            return nxt.index[0], float(nxt.iloc[0])
+    s = s[:t]
+    if s.empty or (t - s.index[-1]).days > 45:
+        return None, np.nan
+    return s.index[-1], float(s.iloc[-1])
+
+
+def bc_first(r, a, b):
+    b = pd.Timestamp(b) + pd.Timedelta(days=6 if r["freq"] == "W" else 0)  # weekly: include the week containing b
+    s = r["s"][pd.Timestamp(a):b]
+    hit = s[s <= r["tgt"]] if r["op"] == "le" else s[s >= r["tgt"]]
+    return hit.index[0] if len(hit) else None
+
+
+def bc_streak(r):
+    """Start of the current run of hits (latest reading hit)."""
+    s = r["s"]
+    h = (s <= r["tgt"]) if r["op"] == "le" else (s >= r["tgt"])
+    if h.empty or not h.iloc[-1]:
+        return None
+    miss = h[~h]
+    return h.index[0] if miss.empty else h[miss.index[-1]:].index[1]
+
+
+def _d(x, today):
+    return f"{x:%d %b}" if x.year == today.year else f"{x:%d %b %Y}"
+
+
+def bc_weekly_hits(rows, start):
+    """Bottom conditions hit at each week end (data up to that day only: no look-ahead)."""
+    idx = pd.date_range(pd.Timestamp(start), rows[0]["s"].index.max(), freq="W-SUN")
+    tot = pd.Series(0, index=idx)
+    avail = pd.Series(0, index=idx)
+    for r in rows:
+        if r["kind"] != "cond" or r["s"].empty:
+            continue
+        s = r["s"]
+        v = s.reindex(idx) if r["freq"] == "W" else s.reindex(s.index.union(idx)).ffill(limit=45).reindex(idx)
+        h = (v <= r["tgt"]) if r["op"] == "le" else (v >= r["tgt"])
+        tot += h.fillna(False).astype(int)
+        avail += v.notna().astype(int)
+    return tot, avail
+
+
+def _cls(px):
+    if px is None or np.isnan(px):
+        return "na"
+    return next(c for lim, c in BC_CLASS if px >= lim - 1e-9)
+
+
+def _mo(a, b):
+    return int(round(abs((pd.Timestamp(b) - pd.Timestamp(a)).days) / 30.44))
+
+
+def bottom_checklist_html(ind, W, wk, d):
+    p = ind["price"]
+    rows = bc_rows(ind, W, wk, d)
+    today = pd.Timestamp(datetime.now(TZ).date())
+    lo_live_d, lo_live_v = ind["cycle_low"]
+    cols = []
+    for pk, lo in zip(PEAKS[-3:-1], BOTTOMS[-2:]):
+        lo = pd.Timestamp(lo)
+        cols.append(dict(head=f"{lo:%b %Y}", sub=f"lowest close {usd(at(p, lo))}, {lo:%d %b}", t=lo, peak=pd.Timestamp(pk),
+                         low=lo, live=False))
+    cols.append(dict(head="Now (live)", sub=f"cycle low so far {usd(lo_live_v)}, {lo_live_d:%d %b}", t=None,
+                     peak=pd.Timestamp(PEAKS[-1]), low=lo_live_d, live=True))
+
+    def cell(r, c):
+        dt, v = bc_value(r, c["t"])
+        stale = c["live"] and dt is not None and (today - dt).days > r["stale"]
+        if dt is None or np.isnan(v) or stale:
+            why = f"stale since {dt:%d %b}" if stale else ("no data" if r["s"].empty else "no data that far back")
+            return "na", f'<div class="bc-cell na"><span class="bc-v">n/a</span><span class="bc-f">{why}</span></div>'
+        px = r["prox"](v)
+        cl = _cls(px)
+        mark = "✓" if cl == "hit" else f"{int(px * 100)}%"
+        if r["kind"] == "cond":
+            fh = bc_first(r, c["peak"], c["t"] or today)
+            if fh is None:
+                tag = "not hit this bear yet" if c["live"] else "not hit before the low"
+            elif c["live"]:
+                tag = f"first {_d(fh, today)}"
+                if cl == "hit":
+                    st = bc_streak(r)
+                    if st is not None and st > fh + pd.Timedelta(days=7):
+                        tag = f"since {_d(st, today)}, first {_d(fh, today)}"
+            else:
+                m = _mo(fh, c["low"])
+                tag = f"first {fh:%d %b %Y}" + (f", {m} mo before" if m else ", same month")
+        elif not c["live"] and cl == "hit":
+            tag = "already at the low"
+        else:
+            fh = bc_first(r, c["low"] + pd.Timedelta(days=1), (c["low"] + pd.Timedelta(days=400)) if not c["live"] else today)
+            if fh is None:
+                tag = "not yet since the low" if c["live"] else "none within 13 months"
+            else:
+                tag = (f"since {fh:%d %b}" if c["live"] else f"first {fh:%b %Y}, {_mo(c['low'], fh)} mo after")
+        when = f" ({dt:%d %b})" if c["live"] and (today - dt).days > 2 and r["freq"] == "D" else ""
+        return cl, (f'<div class="bc-cell {cl}"><span class="bc-v">{r["fmt"](v)}{when}</span>'
+                    f'<span class="bc-p">{mark}</span><span class="bc-f">{tag}</span></div>')
+
+    out, group, counts = [], None, [{k: 0 for k in ("hit", "close", "way", "far", "na", "conf")} for _ in cols]
+    ncond = sum(r["kind"] == "cond" for r in rows)
+    nconf = len(rows) - ncond
+    for r in rows:
+        if r["group"] != group:
+            group = r["group"]
+            hint = " (these usually come after the low)" if r["kind"] == "conf" else ""
+            out.append(f'<div class="bc-grp">{group}{hint}</div>')
+        cells = []
+        for i, c in enumerate(cols):
+            cl, h = cell(r, c)
+            cells.append(h)
+            if r["kind"] == "cond":
+                counts[i][cl] += 1
+            elif cl == "hit":
+                counts[i]["conf"] += 1
+        out.append(f'<div class="bc-row"><div class="bc-name"><b>{r["name"]}</b><small>target: {r["target"]}</small></div>'
+                   + "".join(cells) + "</div>")
+    sums = "".join(f'<div class="bc-sum"><b>{k["hit"]} / {ncond}</b><small>{k["close"]} close · {k["way"]} on the way'
+                   f'{f" · {k_na} n/a" if (k_na := k["na"]) else ""}<br>recovery: {k["conf"]} / {nconf}</small></div>'
+                   for k in counts)
+    head = "".join(f'<div class="bc-col"><b>{c["head"]}</b><small>{c["sub"]}</small></div>' for c in cols)
+
+    tot, avail = bc_weekly_hits(rows, "2018-02-04")
+    now_n = counts[-1]["hit"]
+    def gap(a, b):
+        dd = abs((pd.Timestamp(b) - pd.Timestamp(a)).days)
+        return f"{dd} days" if dd < 14 else f"{dd // 7} weeks" if dd < 45 else f"{_mo(a, b)} months"
+
+    lead = []
+    for c in cols[:-1]:
+        lw_ = c["low"] + pd.Timedelta(days=(6 - c["low"].weekday()))   # week end (Sunday) containing the low
+        n = int(tot.get(lw_, 0))
+        seg = tot[c["peak"]:lw_]
+        txt = f"{c['low']:%Y}: {n} in the week of the low"
+        early = seg[seg >= n - 1]
+        if n > 1 and len(early) and early.index[0] < lw_:
+            e0 = early.index[0]
+            txt += (f"; {n - 1} already on {e0:%d %b %Y}, {gap(e0, c['low'])} earlier, at {usd(at(p, e0))} "
+                    f"({at(p, e0) / at(p, c['low']) - 1:+.0%} vs the low)")
+        after = tot[lw_:lw_ + pd.Timedelta(days=120)]
+        if after.max() > n:
+            txt += f"; it peaked at {int(after.max())} on {after.idxmax():%d %b %Y}, {gap(c['low'], after.idxmax())} after the low"
+        lead.append(txt)
+    conf_mo = []
+    for c in cols[:-1]:
+        for r in rows:
+            if r["kind"] == "conf":
+                fh = bc_first(r, c["low"] + pd.Timedelta(days=1), c["low"] + pd.Timedelta(days=400))
+                _, v0 = bc_value(r, c["low"])
+                if fh is not None and not r["ok"](v0):
+                    conf_mo.append(_mo(c["low"], fh))
+    wclose = p.resample("W-SUN").last()["2018-01-01":]
+    fig = two_rows((0.55, 0.45))
+    fig.add_trace(line(wclose.index, wclose, "Weekly close", TEXT, 1.4, hover="$%{y:,.0f}"), row=1, col=1)
+    lows = [c["low"] for c in cols[:-1]]
+    fig.add_trace(go.Scatter(x=lows, y=[at(p, x) for x in lows], mode="markers", name="Cycle low",
+                             marker=dict(symbol="triangle-up", size=11, color=GREEN, line=dict(color="#000", width=1)),
+                             hovertemplate="Low %{y:$,.0f}<extra></extra>"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=tot.index, y=tot, mode="lines", line=dict(color=BLUE, width=2, shape="hv"),
+                             name="Bottom conditions hit", customdata=avail,
+                             hovertemplate="Hit: %{y} of %{customdata}<extra></extra>"), row=2, col=1)
+    fig.add_hline(y=now_n, row=2, col=1, line=dict(color=TEXT2, width=1, dash="dot"))
+    for x in lows:
+        fig.add_vline(x=x, line=dict(color=GREEN, width=1, dash="dot"))
+    style(fig, height=430)
+    tv = [m * 10 ** e for e in range(3, 6) for m in (1, 2, 5)]
+    fig.update_yaxes(type="log", tickvals=tv, ticktext=[f"${v / 1e3:g}k" for v in tv], row=1, col=1)
+    fig.update_yaxes(range=[0, ncond + 0.5], dtick=2, title_text="rows hit", row=2, col=1)
+    k = counts[-1]
+    verdict = (f"Today {k['hit']} of {ncond} bottom conditions are hit and {k['close']} more "
+               f"{'is' if k['close'] == 1 else 'are'} close. "
+               f"At the 2018 low it was {counts[0]['hit']}, at the 2022 low {counts[1]['hit']}. "
+               f"Recovery confirmations: {k['conf']} of {nconf}; in 2018 and 2022 they arrived "
+               f"{min(conf_mo)}-{max(conf_mo)} months after the low.")
+    return f"""<section id="bottom"><h3>Bottom checklist: this bear market next to the 2018 and 2022 lows</h3>
+<p class="how">Each cell is the reading <b>on that day</b>: the day of the low for 2018 and 2022, today for the live column.
+The percentage is how close it is to the target (100% = hit ✓). "First" is when the row was first hit in that bear market.
+Most rows hit months before the actual low, so a high count says "deep bear", not "the low is today".</p>
+<div class="bc-legend"><span class="bc-cell hit">hit</span><span class="bc-cell close">80-99%</span><span class="bc-cell way">50-79%</span><span class="bc-cell far">under 50%</span><span class="bc-cell na">no data</span></div>
+<div class="bc"><div class="bc-row bc-headrow"><div class="bc-name"></div>{head}</div>
+{''.join(out)}
+<div class="bc-row bc-total"><div class="bc-name"><b>Bottom conditions hit</b><small>on that day</small></div>{sums}</div></div>
+<p class="verdict plan">{verdict}</p>
+<h3>How the count built up before past lows</h3>
+{html_fig(fig, "bottom-fig")}
+<p class="how">Top: weekly close, green triangles at the 2018 and 2022 lows. Bottom: how many bottom conditions were hit each
+week (using only data known that week). Dotted line: today's count. {". ".join(lead)}.</p>
+<p class="how">Sources: Coin Metrics (price, MVRV, miner income, hashrate), Bitstamp (volume), alternative.me (Fear &amp; Greed),
+FRED (dollar, yields), gold from PAXG on Kraken and, before Oct 2019, monthly averages (so the 2018 gold cell is approximate),
+DefiLlama (stablecoins). Cowen's ITC risk levels and Google search interest are left out: there is no free source that can be
+published. Our own free risk score stands in for Cowen's. Context only: none of these rows triggers a buy or a sell.</p></section>"""
+
+
 EXIT_JS = Path(__file__).with_name("exit_planner.js")
 
 
@@ -1693,6 +2012,7 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
             f"Sell steps averaged {sells_bt} of the peak close; buy steps averaged {buys_bt} the cycle low.")
     body.append(exit_planner(ind, btc, macro, low_v))
     body.append(buy_plan_html(ind, PW, nh, nxt_buy))
+    body.append(bottom_checklist_html(ind, PW, PWK, d))
     group("pa", "Price action", "Weekly candles with the bull market support band and the long weekly averages: "
           "what price itself is doing, next to the valuation and on-chain readings.")
     body.append(price_action_html(ind, PW, PWK, last))
@@ -2351,7 +2671,7 @@ REFERENCES = [
 
 def render(body, notes, now, last):
     note_html = "".join(f'<div class="note">{n}</div>' for n in notes)
-    nav = "".join(f'<a href="#{sid}">{t}</a>' for sid, t in (("overview", "Overview"), ("plan", "Plan"), ("pa", "Price action"), ("buyplan", "Buy plan"), ("exit", "Exit planner"), ("monitor", "Cycle break"), ("valuation", "Valuation"),
+    nav = "".join(f'<a href="#{sid}">{t}</a>' for sid, t in (("overview", "Overview"), ("plan", "Plan"), ("pa", "Price action"), ("buyplan", "Buy plan"), ("bottom", "Bottom checklist"), ("exit", "Exit planner"), ("monitor", "Cycle break"), ("valuation", "Valuation"),
                                                               ("onchain", "On-chain"), ("timing", "Cycle timing"),
                                                               ("macro", "Macro"), ("refs", "Links")))
     refs = "".join(f'<li><a href="{u}" rel="noopener">{n}</a>{" - " + d if d else ""}</li>' for n, u, d in REFERENCES)
@@ -2405,6 +2725,27 @@ table.timing td:last-child {{ white-space:normal; }}
   border-radius:8px; padding:8px 10px; font-size:16px; }}
 .xt-row {{ display:flex; flex-wrap:wrap; gap:0 16px; }}
 .seg {{ display:inline-flex; border:1px solid #3a3a3a; border-radius:8px; overflow:hidden; }}
+.bc {{ margin:8px 0 10px; }}
+.bc-row {{ display:grid; grid-template-columns:minmax(112px,1.15fr) repeat(3,1fr); gap:4px; margin-bottom:4px; }}
+.bc-headrow {{ position:sticky; top:44px; z-index:3; background:{SURF}; padding:3px 0; }}
+.bc-name {{ font-size:13px; padding:4px 2px; line-height:1.25; }}
+.bc-name small, .bc-col small, .bc-sum small {{ display:block; color:{TEXT2}; font-size:11px; font-weight:normal; line-height:1.25; }}
+.bc-col {{ background:#262626; border-radius:8px; padding:5px 6px; font-size:12.5px; text-align:center; }}
+.bc-grp {{ color:{TEXT2}; font-size:11.5px; text-transform:uppercase; letter-spacing:.04em; margin:12px 0 4px; }}
+.bc-cell {{ position:relative; border-radius:8px; padding:5px 24px 5px 7px; color:#fff; font-size:12.5px; line-height:1.25; min-height:38px; }}
+.bc-cell .bc-v {{ display:block; font-weight:600; }}
+.bc-cell .bc-p {{ position:absolute; top:5px; right:6px; font-size:11px; font-weight:700; }}
+.bc-cell .bc-f {{ display:block; font-size:10.5px; opacity:.9; margin-top:2px; }}
+.bc-cell.hit {{ background:#1e7a34; }}
+.bc-cell.close {{ background:#2c66ad; }}
+.bc-cell.way {{ background:#8a5f0a; }}
+.bc-cell.far {{ background:#9c3535; }}
+.bc-cell.na {{ background:#2e2e2e; color:{TEXT2}; }}
+.bc-sum {{ background:#262626; border-radius:8px; padding:6px; text-align:center; font-size:15px; }}
+.bc-legend {{ display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }}
+.bc-legend .bc-cell {{ min-height:0; padding:2px 8px; font-size:11.5px; }}
+@media (max-width:560px) {{ .bc-row {{ grid-template-columns:repeat(3,1fr); }} .bc-name {{ grid-column:1/-1; padding:6px 2px 0; }}
+  .bc-headrow .bc-name {{ display:none; }} .bc-cell {{ font-size:12px; padding-right:7px; }} .bc-cell .bc-p {{ position:static; display:block; }} }}
 .seg button {{ background:#1c1c1c; color:{TEXT2}; border:0; border-right:1px solid #3a3a3a; padding:8px 12px; font-size:13.5px; }}
 .seg button:last-child {{ border-right:0; }}
 .seg button.on {{ background:#13304f; color:#8cc4ff; }}
@@ -2446,7 +2787,7 @@ rate, futures open interest and spot ETF holdings: <a href="https://bgeometrics.
 Fear &amp; Greed Index: <a href="https://alternative.me/crypto/fear-and-greed-index/">alternative.me</a>;
 funding, open interest and liquidations: <a href="https://coinalyze.net/">Coinalyze</a>; stablecoin supply:
 <a href="https://defillama.com/stablecoins">DefiLlama</a>; implied volatility: <a href="https://www.deribit.com/">Deribit</a> DVOL;
-gold: PAXG on Kraken;
+gold: PAXG on Kraken, with monthly averages before Oct 2019 from <a href="https://github.com/datasets/gold-prices">datasets/gold-prices</a>;
 {'funding rate, open interest and Coinbase premium: <a href="https://cryptoquant.com/">CryptoQuant</a> (free plan, personal use);' if CQ_PUBLIC else ''}
 macro and S&amp;P 500: <a href="https://fred.stlouisfed.org/">FRED, Federal Reserve Bank of St. Louis</a>.
 Scores, power-law bands and liquidity gauge are this dashboard's own formulas.</footer>
