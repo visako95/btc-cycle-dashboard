@@ -57,10 +57,10 @@ BUBBLE_1, BUBBLE_2 = 2.5, 3.1  # blow-off sell steps (50% each): price / 20-week
 SPX_PUBLIC = False  # S&P 500 via FRED: "reproduction ... prohibited" without S&P permission (audit 07 Dec 2026)
 CQ_PUBLIC = False  # CryptoQuant free plan is personal-use: data is collected but not published (06 Dec 2026)
 # Exchange activity charts (08 Dec 2026, context only: not used by the score, the plan or alerts). Shown once Ben has
-# seen a screenshot. Data: Coin Metrics exchange balance and flows, checked from 2016 (balance change = net flow on
+# seen a screenshot (approved and published 08 Dec 2026). Data: Coin Metrics exchange balance and flows, checked from 2016 (balance change = net flow on
 # 99% of days). EX_JUMP_BTC: a day when the balance moves this much more than the flows explain is Coin Metrics
 # labelling new exchange wallets. EX_WINDOW: each day is ranked against the past two years (point in time).
-EXCHANGE_PUBLIC = False
+EXCHANGE_PUBLIC = True
 # Score: 0 for the ordinary 80% of days, rising to 1 for the most unusual day; 0.75 = more unusual than 95% of days.
 EX_START, EX_JUMP_BTC, EX_WINDOW, EX_BIG_Q, EX_FLOOR, EX_UNUSUAL = "2016-01-01", 5_000, 730, 0.99, 0.8, 0.75
 BLOWOFF = 2.0    # blow-off watch level on the bubble chart
