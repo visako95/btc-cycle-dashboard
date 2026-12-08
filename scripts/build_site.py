@@ -13,6 +13,7 @@ from plotly.subplots import make_subplots
 
 from freshness import sanity as sanity_check
 from freshness import stale as stale_sources
+from freshness import whale_check
 from cycle_dates import (BOTTOMS, CYCLE_COLOURS, GENESIS, HALVINGS, HEIGHT_BEFORE_DATA, MIDTERM_YEARS,
                          NEXT_HALVING_EST, NEXT_HALVING_HEIGHT, PEAKS, SEPT_MIDTERM_HIKES)
 
@@ -55,6 +56,12 @@ QS_SHOW = [0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99]
 BUBBLE_1, BUBBLE_2 = 2.5, 3.1  # blow-off sell steps (50% each): price / 20-week average
 SPX_PUBLIC = False  # S&P 500 via FRED: "reproduction ... prohibited" without S&P permission (audit 07 Dec 2026)
 CQ_PUBLIC = False  # CryptoQuant free plan is personal-use: data is collected but not published (06 Dec 2026)
+# Whale chart (08 Dec 2026, context only: not used by the score, the plan or alerts). Shown once the first real data
+# was checked against CryptoQuant's published level for the same wallet group.
+WHALES_VERIFIED = False
+# Wallet-move check: a one-day change of at least WM_MIN_BTC in the 1K-10K band, with at least WM_SHARE of it matched
+# by an opposite move in the neighbouring bands (100-1K and over 10K BTC), is coins moving between one owner's wallets.
+WM_MIN_BTC, WM_SHARE = 10_000, 0.5
 BLOWOFF = 2.0    # blow-off watch level on the bubble chart
 
 
@@ -771,6 +778,74 @@ def gauges(ind):
                        bar=dict(color=TEXT, thickness=0.28), bgcolor=SURF, borderwidth=0, steps=steps)))
     fig.update_layout(paper_bgcolor=SURF, height=340, margin=dict(l=20, r=20, t=20, b=10))
     return fig
+
+
+def whale_moves(bg):
+    """1K-10K BTC wallet band, its daily change, the change with likely wallet moves taken out, and which days were
+    wallet moves. A wallet move: the band jumps and the neighbouring bands move the other way by a similar amount,
+    e.g. an exchange or custodian splitting or merging its own wallets. The part matched by the neighbours is removed."""
+    w = bg["band_1k_10k"].dropna()
+    dw = w.diff()
+    nbs = [c for c in ("band_100_1k", "band_10k_plus") if c in bg and bg[c].notna().sum() > 200]
+    dn = sum(bg[c].dropna().diff().reindex(dw.index) for c in nbs) if nbs else pd.Series(np.nan, index=dw.index)
+    move = (dw.abs() >= WM_MIN_BTC) & (np.sign(dn) == -np.sign(dw)) & (dn.abs() >= WM_SHARE * dw.abs())
+    adj = dw.where(~move, dw + np.sign(dn) * np.minimum(dn.abs(), dw.abs()))
+    return w, dw, adj, move, nbs
+
+
+def whale_fig(w, dw, adj, move, p):
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.62, 0.38],
+                        specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
+    wt = thin(w)
+    fig.add_trace(go.Scatter(x=wt.index, y=wt / 1e6, name="BTC held by 1K-10K BTC wallets", mode="lines",
+                             line=dict(color=ORANGE, width=2), fill="tozeroy", fillcolor="rgba(231,102,36,0.16)",
+                             hovertemplate="1K-10K wallets: %{y:.3f}M BTC<extra></extra>"), row=1, col=1)
+    md = move[move].index
+    if len(md):
+        cd = np.c_[dw[md] / 1e3, (dw[md] - adj[md]).abs() / 1e3]
+        fig.add_trace(go.Scatter(x=md, y=w[md] / 1e6, name="Likely wallet move (not buying or selling)", mode="markers",
+                                 marker=dict(symbol="x-thin", size=9, line=dict(width=2, color=TEXT)), customdata=cd,
+                                 hovertemplate="Wallet move: %{customdata[0]:+,.0f}k BTC in a day, %{customdata[1]:,.0f}k "
+                                               "of it matched by the other size bands<extra></extra>"), row=1, col=1)
+    pp = thin(p[w.index[0]:].dropna())
+    fig.add_trace(line(pp.index, pp, "BTC price (right, log)", BLUE, width=1.5), row=1, col=1, secondary_y=True)
+    a30 = adj.rolling(30, min_periods=25).sum().resample("W-SUN").last().dropna()
+    r30 = dw.rolling(30, min_periods=25).sum().resample("W-SUN").last().dropna()
+    fig.add_trace(go.Bar(x=a30.index, y=a30 / 1e3, name="30-day change, wallet moves taken out",
+                         marker=dict(color=[GREEN if v >= 0 else RED for v in a30], line=dict(width=0)),
+                         hovertemplate="30-day change, wallet moves taken out: %{y:+,.0f}k BTC<extra></extra>"), row=2, col=1)
+    fig.add_trace(line(r30.index, r30 / 1e3, "30-day change, raw", NEUTRAL, width=1.2, dash="dot", hover="%{y:+,.0f}k BTC"),
+                  row=2, col=1)
+    style(fig, height=480)
+    fig.update_layout(bargap=0.15)
+    lo, hi = float(w.min()) / 1e6, float(w.max()) / 1e6
+    pad = max((hi - lo) * 0.08, 0.01)
+    fig.update_yaxes(title_text="million BTC", range=[lo - pad, hi + pad], tickformat=".2f", row=1, col=1, secondary_y=False)
+    fig.update_yaxes(type="log", showgrid=False, title_text="BTC price", row=1, col=1, secondary_y=True,
+                     **log_ticks(pp.values))
+    fig.update_yaxes(title_text="thousand BTC", row=2, col=1)
+    hline(fig, 0, row=2)
+    return fig
+
+
+def whale_now(w, dw, adj, move, nbs, notes):
+    ld = w.index[-1]
+    m30 = w.index > ld - pd.Timedelta(days=30)
+    yr = w[ld - pd.Timedelta(days=365):]
+    lo_d, lo_v = yr.idxmin(), float(yr.min())
+    after = w.index > lo_d
+    k = lambda x: f"{x / 1e3:+,.0f}k"  # noqa: E731
+    n = int(move[m30].sum())
+    txt = (f"Now ({ld:%d %b %Y}): 1K-10K BTC wallets hold {w.iloc[-1] / 1e6:.2f}M BTC. Last 30 days: {k(dw[m30].sum())} BTC raw, "
+           f"{k(adj[m30].sum())} BTC with {n} likely wallet move{'' if n == 1 else 's'} taken out. Since the 12-month low "
+           f"on {lo_d:%d %b %Y} ({lo_v / 1e6:.2f}M): {k(dw[after].sum())} BTC raw, {k(adj[after].sum())} BTC adjusted.")
+    if not nbs:
+        txt += " Wallet-move check: waiting for the neighbouring size bands (first fetch)."
+    elif len(nbs) == 1:
+        txt += f" Wallet-move check uses only the {'over-10K' if nbs[0] == 'band_10k_plus' else '100-1K'} band until the other arrives."
+    for r in notes:
+        txt += f" ⚠ Data check: {r['detail']} ({r['date']:%d %b %Y})."
+    return txt
 
 
 def html_fig(fig, div_id):
@@ -2556,6 +2631,20 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
                 f"higher lows each cycle (market cap / thermocap at lows: {lo_}), so compare with the trend, not a fixed level.",
                 fig, f"Now {ind['mctc'].iloc[-1]:.1f} and {ind['rctc'].iloc[-1]:.1f}.")
 
+    # Whale wallets (08 Dec 2026): context only, not used by the score, plan or alerts.
+    if WHALES_VERIFIED and bg is not None and "band_1k_10k" in bg and bg["band_1k_10k"].notna().sum() > 200:
+        w_, dw_, adj_, mv_, nbs_ = whale_moves(bg)
+        section("whales", "Whale wallets: BTC held by wallets of 1,000 to 10,000 BTC",
+                "The group behind the \u201cwhales are buying the crash\u201d charts (orange), against the price (blue, log "
+                "scale, right). Wallets are not owners: exchange and ETF custody wallets of this size are in the group, so "
+                "when they split or merge their own wallets the group seems to buy or sell. Days when the group jumps and "
+                "the neighbouring size groups (100 to 1,000 and over 10,000 BTC) move the other way by a similar amount are "
+                "marked \u2715 as likely wallet moves. Bottom: the 30-day change with those moves taken out (green = the "
+                "group grew, red = it shrank) and the raw change (dotted). Context only: not used by the score, the plan or "
+                "alerts. Data: BGeometrics (free plan, last 4 years).",
+                whale_fig(w_, dw_, adj_, mv_, p),
+                whale_now(w_, dw_, adj_, mv_, nbs_, whale_check(status, datetime.now(timezone.utc).date())))
+
     # ===== Cycle timing =====
     group("timing", "Cycle timing", "How this cycle compares with past ones. Colours mark the cycle top each line "
           "belongs to: blue 2013, orange 2017, aqua 2021, pink 2025, yellow next.")
@@ -3041,7 +3130,7 @@ footer {{ color:{TEXT2}; font-size:12px; border-top:1px solid #2a2a2a; margin-to
 <h2 class="group" id="refs">Cross-check elsewhere</h2><p class="gblurb">Free sites with charts this dashboard does not have. Links only.</p><ul>{refs}</ul>
 <footer>Data: <a href="https://coinmetrics.io/">Coin Metrics</a> Community Network Data (CC BY-NC 4.0), with Kraken public prices for days not yet published;
 supply in profit, NUPL, holder cost bases, terminal price, dominance, stablecoin supply, short-term holder SOPR, funding
-rate, futures open interest and spot ETF holdings: <a href="https://bgeometrics.com/">BGeometrics</a> (free tier, personal non-commercial use);
+rate, futures open interest, spot ETF holdings and BTC held by wallet size: <a href="https://bgeometrics.com/">BGeometrics</a> (free tier, personal non-commercial use);
 Fear &amp; Greed Index: <a href="https://alternative.me/crypto/fear-and-greed-index/">alternative.me</a>;
 funding, open interest and liquidations: <a href="https://coinalyze.net/">Coinalyze</a>; stablecoin supply:
 <a href="https://defillama.com/stablecoins">DefiLlama</a>; implied volatility: <a href="https://www.deribit.com/">Deribit</a> DVOL;

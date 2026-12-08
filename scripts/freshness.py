@@ -125,3 +125,35 @@ def sanity(data_dir, today, status=None):
             seen.add(k)
             out.append(i)
     return out
+
+
+# Whale chart (08 Dec 2026): BTC held by wallets of 1K-10K BTC (BGeometrics). Context only, so these checks are kept
+# apart from sanity(): they add a note on the page and a line in the freshness log, but never mark a buy or sell
+# alert as unsafe and never fail the daily check. The band held 2.7-3.2M BTC in 2023-2026 (CryptoQuant, CoinGlass);
+# a one-day move above 10% has not happened in that time and would more likely be a data error than whales.
+WHALE = dict(stale_days=7, lo=1.0e6, hi=6.0e6, day_pct=10.0)
+
+
+def whale_check(status, today):
+    """Notes on the wallet-band data: each has label, date, detail. Empty when fine or not fetched yet."""
+    wb = (status or {}).get("whale_bands") or {}
+    today = pd.Timestamp(today).normalize()
+    label = "Whale wallets 1K-10K BTC (BGeometrics)"
+    if wb.get("error"):
+        return [dict(label=label, date=today, detail=f"summary failed: {wb['error'][:120]}")]
+    if not wb.get("last_date"):
+        return []
+    last = pd.Timestamp(wb["last_date"])
+    out = []
+    if (today - last).days > WHALE["stale_days"]:
+        out.append(dict(label=label, date=last, detail=f"last value is {(today - last).days} days old "
+                        f"(limit {WHALE['stale_days']})"))
+    v = (wb.get("last") or {}).get("band_1k_10k")
+    if v is not None and not WHALE["lo"] <= v <= WHALE["hi"]:
+        out.append(dict(label=label, date=last, detail=f"reads {v:,.0f} BTC, outside the plausible "
+                        f"{WHALE['lo'] / 1e6:.0f}-{WHALE['hi'] / 1e6:.0f}M BTC"))
+    if (wb.get("max_day_pct_7d") or 0) > WHALE["day_pct"]:
+        out.append(dict(label=label, date=pd.Timestamp(wb.get("max_day_date") or last),
+                        detail=f"moved {wb['max_day_pct_7d']:.1f}% in one day (limit {WHALE['day_pct']:.0f}%); "
+                               "more likely a data error than whales"))
+    return out
