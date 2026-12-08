@@ -12,7 +12,7 @@
     },
     "IssTotUSD": {
       "max_pct": 0.0,
-      "date": "2026-07-22",
+      "date": "2026-11-30",
       "rows_changed": 0
     },
     "HashRate": {
@@ -34,7 +34,7 @@
       "HashRate"
     ],
     "metrics_missing": [],
-    "last_date": "2026-12-06"
+    "last_date": "2026-12-07"
   },
   "price_check": {
     "days": 30,
@@ -44,13 +44,13 @@
   "kraken": {
     "ok": true,
     "days_filled": 0,
-    "coinmetrics_price_last": "2026-12-06"
+    "coinmetrics_price_last": "2026-12-07"
   },
-  "btc_price_last": "2026-12-06",
-  "btc_onchain_last": "2026-12-06",
+  "btc_price_last": "2026-12-07",
+  "btc_onchain_last": "2026-12-07",
   "fear_greed": {
     "ok": true,
-    "last_date": "2026-12-07"
+    "last_date": "2026-12-08"
   },
   "fred_WALCL": {
     "ok": true,
@@ -66,19 +66,19 @@
   },
   "fred_DGS2": {
     "ok": true,
-    "last_date": "2026-12-03"
+    "last_date": "2026-12-04"
   },
   "fred_DGS10": {
     "ok": true,
-    "last_date": "2026-12-03"
+    "last_date": "2026-12-04"
   },
   "fred_DFF": {
     "ok": true,
-    "last_date": "2026-12-03"
+    "last_date": "2026-12-04"
   },
   "fred_DTWEXBGS": {
     "ok": true,
-    "last_date": "2026-11-27"
+    "last_date": "2026-12-04"
   },
   "fred_DEXUSEU": {
     "ok": true,
@@ -90,35 +90,54 @@
   },
   "fred_SP500": {
     "ok": true,
-    "last_date": "2026-12-03"
+    "last_date": "2026-12-07"
   },
   "bgeometrics": {
     "ok": true,
-    "skipped": "nothing due",
-    "calls_today": 0,
-    "last_date": "2026-12-06"
+    "metrics_ok": [
+      "supply-profit",
+      "nupl",
+      "sth-realized-price",
+      "lth-realized-price",
+      "bitcoin-dominance",
+      "stablecoin-supply",
+      "terminal-price"
+    ],
+    "metrics_failed": [],
+    "calls_made": 7,
+    "calls_today": 7,
+    "fields": [
+      "btc_dominance",
+      "lth_realized_price",
+      "nupl",
+      "stablecoin_supply",
+      "sth_realized_price",
+      "supply_profit",
+      "terminal_price"
+    ],
+    "last_date": "2026-12-08"
   },
   "gold_paxg": {
     "ok": true,
     "first": "2019-10-30",
-    "last_date": "2026-12-06"
+    "last_date": "2026-12-07"
   },
   "stablecoins_defillama": {
     "ok": true,
     "first": "2017-11-29",
-    "last_date": "2026-12-07"
+    "last_date": "2026-12-08"
   },
   "dvol_deribit": {
     "ok": true,
     "first": "2021-03-24",
-    "last_date": "2026-12-07"
+    "last_date": "2026-12-08"
   },
   "ohlc_bitstamp": {
     "ok": true,
     "calls": 1,
     "first": "2011-08-18",
-    "last_date": "2026-12-07",
-    "rows": 5591
+    "last_date": "2026-12-08",
+    "rows": 5592
   },
   "ecb_eurusd": {
     "ok": true,
@@ -128,16 +147,16 @@
   },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 6h ago",
+    "skipped": "fetched 18h ago",
     "rows": 2512,
     "first": "2020-01-21",
     "last_date": "2026-12-06"
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 6h ago (credit guard)",
+    "skipped": "fetched 17h ago (credit guard)",
     "last_date": "2026-12-06",
     "rows": 31
   },
-  "fetched_utc": "2026-12-07 19:52"
+  "fetched_utc": "2026-12-08 07:06"
 }
