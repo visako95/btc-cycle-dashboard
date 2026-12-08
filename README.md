@@ -18,7 +18,7 @@ opens a GitHub issue for every step that fires, 14 days before each deadline, an
 changes zone; GitHub emails the repository owner about each new issue.
 
 ## How it works
-1. Every day at 06:17 UTC, GitHub Actions runs `scripts/fetch_data.py`, which downloads the data into `data/`.
+1. Every day at 06:17 UTC (with a backup run at 07:47 UTC, because GitHub sometimes skips scheduled runs), GitHub Actions runs `scripts/fetch_data.py`, which downloads the data into `data/`.
 2. `scripts/build_site.py` calculates the indicators and writes one web page.
 3. The page is published with GitHub Pages. If a source stops updating, the run fails and GitHub emails you.
 

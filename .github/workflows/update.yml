@@ -3,6 +3,8 @@ name: Update dashboard
 on:
   schedule:
     - cron: "17 6 * * *"   # every day at 06:17 UTC (08:17 Helsinki in winter)
+    - cron: "47 7 * * *"   # backup at 07:47 UTC: GitHub sometimes skips scheduled runs; a second run is harmless
+                           # (alerts are de-duplicated in data/alerts_state.json, paid-tier APIs have call guards)
   workflow_dispatch:        # lets you run it by hand from the Actions tab
 
 permissions:
