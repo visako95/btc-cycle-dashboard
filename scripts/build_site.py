@@ -12,6 +12,7 @@ import plotly.io as pio
 from plotly.subplots import make_subplots
 
 from freshness import sanity as sanity_check
+from freshness import exchange_check
 from freshness import stale as stale_sources
 from cycle_dates import (BOTTOMS, CYCLE_COLOURS, GENESIS, HALVINGS, HEIGHT_BEFORE_DATA, MIDTERM_YEARS,
                          NEXT_HALVING_EST, NEXT_HALVING_HEIGHT, PEAKS, SEPT_MIDTERM_HIKES)
@@ -55,6 +56,13 @@ QS_SHOW = [0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99]
 BUBBLE_1, BUBBLE_2 = 2.5, 3.1  # blow-off sell steps (50% each): price / 20-week average
 SPX_PUBLIC = False  # S&P 500 via FRED: "reproduction ... prohibited" without S&P permission (audit 07 Dec 2026)
 CQ_PUBLIC = False  # CryptoQuant free plan is personal-use: data is collected but not published (06 Dec 2026)
+# Exchange activity charts (08 Dec 2026, context only: not used by the score, the plan or alerts). Shown once Ben has
+# seen a screenshot. Data: Coin Metrics exchange balance and flows, checked from 2016 (balance change = net flow on
+# 99% of days). EX_JUMP_BTC: a day when the balance moves this much more than the flows explain is Coin Metrics
+# labelling new exchange wallets. EX_WINDOW: each day is ranked against the past two years (point in time).
+EXCHANGE_PUBLIC = False
+# Score: 0 for the ordinary 80% of days, rising to 1 for the most unusual day; 0.75 = more unusual than 95% of days.
+EX_START, EX_JUMP_BTC, EX_WINDOW, EX_BIG_Q, EX_FLOOR, EX_UNUSUAL = "2016-01-01", 5_000, 730, 0.99, 0.8, 0.75
 BLOWOFF = 2.0    # blow-off watch level on the bubble chart
 
 
@@ -771,6 +779,119 @@ def gauges(ind):
                        bar=dict(color=TEXT, thickness=0.28), bgcolor=SURF, borderwidth=0, steps=steps)))
     fig.update_layout(paper_bgcolor=SURF, height=340, margin=dict(l=20, r=20, t=20, b=10))
     return fig
+
+
+def exchange_data(btc):
+    """Coin Metrics exchange balance and flows, very large flow days, wallet-labelling jumps and the activity score.
+    Everything is point in time: each day is judged only against the days before it."""
+    cols = ["SplyExNtv", "FlowInExNtv", "FlowOutExNtv"]
+    if not set(cols) <= set(btc.columns):
+        return None
+    e = btc[cols][EX_START:].dropna()
+    if len(e) < 2 * EX_WINDOW:
+        return None
+    bal, fin, fout = e["SplyExNtv"], e["FlowInExNtv"], e["FlowOutExNtv"]
+    net_out = fout - fin  # positive = more coins left exchanges than arrived
+    gap = bal.diff() - (fin - fout)
+    jumps = gap[gap.abs() > EX_JUMP_BTC]
+    rel = net_out.abs() / bal.shift(1)  # flow size relative to the balance, so 2016 and 2026 compare
+    big = rel > rel.rolling(EX_WINDOW, min_periods=365).quantile(EX_BIG_Q).shift(1)
+    parts = {"Inflow": fin, "Outflow": fout, "Net flow size": net_out.abs()}
+    ranks = {k: v.rolling(EX_WINDOW, min_periods=365).rank(pct=True) for k, v in parts.items()}
+    joint = pd.concat(ranks, axis=1).mean(axis=1, skipna=False)
+    pct = joint.rolling(EX_WINDOW, min_periods=365).rank(pct=True)
+    score = ((pct - EX_FLOOR) / (1 - EX_FLOOR)).clip(0, 1).dropna()
+    return dict(bal=bal, fin=fin, fout=fout, net_out=net_out, jumps=jumps, big=big.fillna(False), score=score,
+                ranks={k: v.dropna() for k, v in ranks.items()})
+
+
+def exchange_balance_fig(x, p):
+    bal, net_out, big, jumps = x["bal"], x["net_out"], x["big"], x["jumps"]
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.62, 0.38],
+                        specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
+    bt = thin(bal)
+    fig.add_trace(go.Scatter(x=bt.index, y=bt / 1e6, name="BTC on exchanges", mode="lines",
+                             line=dict(color=ORANGE, width=2), fill="tozeroy", fillcolor="rgba(231,102,36,0.16)",
+                             hovertemplate="On exchanges: %{y:.3f}M BTC<extra></extra>"), row=1, col=1)
+    for side, mask, sym, col in (("withdrawal", big & (net_out > 0), "triangle-down", GREEN),
+                                 ("deposit", big & (net_out < 0), "triangle-up", RED)):
+        d = mask[mask].index
+        if len(d):
+            fig.add_trace(go.Scatter(x=d, y=bal[d] / 1e6, mode="markers", name=f"Very large {side} day",
+                                     marker=dict(symbol=sym, size=8, color=col, line=dict(width=0)),
+                                     customdata=np.abs(net_out[d]) / 1e3,
+                                     hovertemplate=f"Very large {side}: " + "%{customdata:,.1f}k BTC net<extra></extra>"),
+                          row=1, col=1)
+    if len(jumps):
+        fig.add_trace(go.Scatter(x=jumps.index, y=bal[jumps.index] / 1e6, mode="markers",
+                                 name="Coin Metrics labelled new wallets", customdata=jumps / 1e3,
+                                 marker=dict(symbol="diamond-open", size=9, color=TEXT, line=dict(width=1.5)),
+                                 hovertemplate="New wallets labelled: %{customdata:+,.1f}k BTC with no flow<extra></extra>"),
+                      row=1, col=1)
+    pp = thin(p[bal.index[0]:].dropna())
+    fig.add_trace(line(pp.index, pp, "BTC price (right, log)", BLUE, width=1.5), row=1, col=1, secondary_y=True)
+    n30 = net_out.rolling(30, min_periods=25).sum().resample("W-SUN").last().dropna()
+    fig.add_trace(go.Bar(x=n30.index, y=n30 / 1e3, name="Net withdrawals, 30 days",
+                         marker=dict(color=[GREEN if v >= 0 else RED for v in n30], line=dict(width=0)),
+                         hovertemplate="30 days: %{y:+,.0f}k BTC (+ = left exchanges)<extra></extra>"), row=2, col=1)
+    style(fig, height=480)
+    fig.update_layout(bargap=0.1)
+    lo, hi = float(bal.min()) / 1e6, float(bal.max()) / 1e6
+    pad = (hi - lo) * 0.08
+    fig.update_yaxes(title_text="million BTC", range=[lo - pad, hi + pad], tickformat=".1f", row=1, col=1, secondary_y=False)
+    fig.update_yaxes(type="log", showgrid=False, title_text="BTC price", row=1, col=1, secondary_y=True,
+                     **log_ticks(pp.values))
+    fig.update_yaxes(title_text="thousand BTC", row=2, col=1)
+    hline(fig, 0, row=2)
+    return fig
+
+
+def exchange_score_fig(x, p):
+    sc, net_out = x["score"], x["net_out"]
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(go.Bar(x=sc.index, y=sc, name="Exchange activity score",
+                         marker=dict(color=[GREEN if v > 0 else RED for v in net_out.reindex(sc.index).fillna(0)],
+                                     line=dict(width=0)),
+                         customdata=net_out.reindex(sc.index).fillna(0) / 1e3,
+                         hovertemplate="Score %{y:.2f} (net %{customdata:+,.1f}k BTC; + = left exchanges)<extra></extra>"))
+    for (k, v), c in zip(x["ranks"].items(), (YELLOW, AQUA, MAGENTA)):
+        vt = v.resample("W-SUN").mean().dropna()
+        fig.add_trace(line(vt.index, vt, f"{k} rank (weekly)", c, width=1.2, hover="%{y:.2f}", visible="legendonly"))
+    pp = thin(p[sc.index[0]:].dropna())
+    fig.add_trace(line(pp.index, pp, "BTC price (right, log)", BLUE, width=1.5), secondary_y=True)
+    style(fig, height=400)
+    fig.update_layout(bargap=0)
+    fig.update_yaxes(title_text="score", range=[0, 1.02], tickvals=[0, 0.25, 0.5, EX_UNUSUAL, 1], secondary_y=False)
+    fig.update_yaxes(type="log", showgrid=False, title_text="BTC price", secondary_y=True, **log_ticks(pp.values))
+    hline(fig, EX_UNUSUAL, "top 5%")
+    return fig
+
+
+def exchange_now(x, notes):
+    bal, net_out, big, sc = x["bal"], x["net_out"], x["big"], x["score"]
+    ld = bal.index[-1]
+    m30 = bal.index > ld - pd.Timedelta(days=30)
+    k = lambda v: f"{v / 1e3:+,.0f}k"  # noqa: E731
+    n30 = float(net_out[m30].sum())
+    days = [f"{d:%d %b} ({'off' if net_out[d] > 0 else 'onto'} exchanges, {abs(net_out[d]) / 1e3:,.0f}k)"
+            for d in big[m30][big[m30]].index]
+    chg = float(bal.iloc[-1] - at(bal, ld - pd.Timedelta(days=30)))
+    g30 = chg + n30  # balance change the flows do not explain: wallets Coin Metrics labelled (or unlabelled)
+    bal_txt = (f"Now ({ld:%d %b %Y}): {bal.iloc[-1] / 1e6:.2f}M BTC on exchanges, {k(chg)} in 30 days: "
+               f"{abs(n30) / 1e3:,.0f}k BTC net {'withdrawn' if n30 > 0 else 'deposited'}"
+               + (f", {k(g30)} from wallets Coin Metrics newly labelled" if abs(g30) >= EX_JUMP_BTC else "") + ". "
+               + (f"Very large flow days in the last 30: {', '.join(days)}." if days else "No very large flow days in the last 30."))
+    if len(x["jumps"]):
+        j = x["jumps"].index[-1]
+        bal_txt += f" Last wallet-labelling jump: {j:%d %b %Y}."
+    s30 = sc[sc.index > sc.index[-1] - pd.Timedelta(days=30)]
+    hi_d = s30.idxmax()
+    sc_txt = (f"Now ({sc.index[-1]:%d %b %Y}): {sc.iloc[-1]:.2f}. Last 30 days: highest {s30.max():.2f} on {hi_d:%d %b} "
+              f"({'more left' if net_out.get(hi_d, 0) > 0 else 'more arrived'}); {int((s30 >= EX_UNUSUAL).sum())} day(s) at or "
+              f"above {EX_UNUSUAL}.")
+    for r in notes:
+        bal_txt += f" ⚠ Data check: {r['detail']} ({r['date']:%d %b %Y})."
+    return bal_txt, sc_txt
 
 
 def html_fig(fig, div_id):
@@ -2556,6 +2677,31 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
                 f"higher lows each cycle (market cap / thermocap at lows: {lo_}), so compare with the trend, not a fixed level.",
                 fig, f"Now {ind['mctc'].iloc[-1]:.1f} and {ind['rctc'].iloc[-1]:.1f}.")
 
+    # Exchange activity (08 Dec 2026): context only, not used by the score, the plan or alerts.
+    exd = exchange_data(btc) if EXCHANGE_PUBLIC else None
+    if exd is not None:
+        ex_bal_txt, ex_sc_txt = exchange_now(exd, exchange_check(DATA, datetime.now(timezone.utc).date(), status))
+        section("exflows", "Exchange balance and flows: are coins leaving exchanges?",
+                "BTC held in the exchange wallets Coin Metrics has identified (orange), against the price (blue, log scale, "
+                "right). Falling means coins are being withdrawn to private wallets, which is usually read as buyers "
+                "holding; rising means coins are moving onto exchanges, usually read as preparing to sell. Triangles "
+                "mark very large one-day net flows (bigger, relative to the balance, than 99% of days in the past two "
+                "years): only large holders move that much in a day. \u25c7 marks days when Coin Metrics labelled new "
+                "exchange wallets (the balance jumps with no flow behind it). Bottom: net withdrawals over 30 days "
+                "(green = coins left exchanges, red = coins arrived). Not whales only: everyone's coins are in it, and "
+                "Coin Metrics does not see every exchange wallet. Context only: not used by the score, the plan or "
+                "alerts. Data: Coin Metrics Community, from 2016.", exchange_balance_fig(exd, p), ex_bal_txt)
+        section("exscore", "Exchange activity score",
+                "How unusual exchange activity is, from 0 to 1, built like Into the Cryptoverse's Whale Activity Score "
+                "but from free data. Each day the inflow, the outflow and the size of the net flow are each ranked "
+                "against the past two years; the score is high only when they are unusual together. 0 = an ordinary "
+                "day (the quieter 80%), 0.5 = more unusual than 90% of days, 0.75 = than 95%, 1 = the most unusual in "
+                "two years. Bar colour: green = more coins "
+                "left exchanges than arrived that day, red = more arrived. It measures how unusual, not whether it is "
+                "bullish or bearish. Gross inflows and outflows can include moves between exchanges; the net flow "
+                "cannot. Tap the legend to show the three parts. Context only. Data: Coin Metrics Community.",
+                exchange_score_fig(exd, p), ex_sc_txt)
+
     # ===== Cycle timing =====
     group("timing", "Cycle timing", "How this cycle compares with past ones. Colours mark the cycle top each line "
           "belongs to: blue 2013, orange 2017, aqua 2021, pink 2025, yellow next.")
@@ -3039,7 +3185,7 @@ footer {{ color:{TEXT2}; font-size:12px; border-top:1px solid #2a2a2a; margin-to
 {note_html}
 {''.join(body)}
 <h2 class="group" id="refs">Cross-check elsewhere</h2><p class="gblurb">Free sites with charts this dashboard does not have. Links only.</p><ul>{refs}</ul>
-<footer>Data: <a href="https://coinmetrics.io/">Coin Metrics</a> Community Network Data (CC BY-NC 4.0), with Kraken public prices for days not yet published;
+<footer>Data: <a href="https://coinmetrics.io/">Coin Metrics</a> Community Network Data (CC BY-NC 4.0; also exchange balances and flows), with Kraken public prices for days not yet published;
 supply in profit, NUPL, holder cost bases, terminal price, dominance, stablecoin supply, short-term holder SOPR, funding
 rate, futures open interest and spot ETF holdings: <a href="https://bgeometrics.com/">BGeometrics</a> (free tier, personal non-commercial use);
 Fear &amp; Greed Index: <a href="https://alternative.me/crypto/fear-and-greed-index/">alternative.me</a>;

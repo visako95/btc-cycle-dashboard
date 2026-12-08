@@ -35,6 +35,9 @@ CM_METRICS = [
     "PriceUSD", "CapMrktCurUSD", "CapMVRVCur", "SplyCur",
     "IssTotUSD", "volume_reported_spot_usd_1d", "BlkCnt",
     "HashRate",   # added 07 Dec 2026 for the bottom checklist (hash ribbon); free community metric
+    # added 08 Dec 2026 for the exchange activity charts (context only): BTC on exchange wallets Coin Metrics has
+    # identified, and the daily flows into and out of them; free community metrics
+    "SplyExNtv", "FlowInExNtv", "FlowOutExNtv",
 ]
 KRAKEN = "https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=1440"
 FNG = "https://api.alternative.me/fng/?limit=0&format=json"
@@ -187,7 +190,8 @@ def fetch_coinmetrics():
     if not api.empty and not old.empty:
         cut_hi = api.index.max() - pd.Timedelta(days=7)
         cut_lo = cut_hi - pd.Timedelta(days=400)
-        for col in ("PriceUSD", "CapMVRVCur", "IssTotUSD", "HashRate"):
+        # SplyExNtv: tracked for the exchange charts only (not in freshness.REVISION_LIMIT, so it never flags an alert)
+        for col in ("PriceUSD", "CapMVRVCur", "IssTotUSD", "HashRate", "SplyExNtv"):
             if col in api and col in old:
                 both = pd.concat([api[col], old[col]], axis=1, keys=["new", "old"]).dropna()
                 both = both[(both.index > cut_lo) & (both.index <= cut_hi) & (both["old"] != 0)]

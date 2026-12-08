@@ -125,3 +125,55 @@ def sanity(data_dir, today, status=None):
             seen.add(k)
             out.append(i)
     return out
+
+
+# Exchange activity charts (08 Dec 2026): Coin Metrics exchange balance and flows. Context only, so these checks are
+# kept apart from stale() and sanity(): they add a note to the charts and a line in the freshness log, but never mark
+# a buy or sell alert as unsafe and never fail the daily check. Limits from Coin Metrics history 2016-2026: the balance
+# stayed between 1.4M and 3.2M BTC; the largest one-day net flow was about 95k BTC; the balance change matched
+# inflow minus outflow on 99% of days (a gap means Coin Metrics labelled new exchange wallets).
+EXCH = dict(stale_days=5, lo=1.0e6, hi=5.0e6, net_day=150_000, jump=5_000, revision_pct=1.0, lookback=7)
+
+
+def exchange_check(data_dir, today, status=None):
+    """Notes on the exchange data: each has label, date, detail. Empty when fine or not fetched yet."""
+    path = Path(data_dir) / "btc.csv"
+    cols = ["SplyExNtv", "FlowInExNtv", "FlowOutExNtv"]
+    if not path.exists():
+        return []
+    b = pd.read_csv(path, index_col=0, parse_dates=True, low_memory=False)
+    if not set(cols) <= set(b.columns):
+        return []
+    e = b[cols].dropna()
+    if e.empty:
+        return []
+    today = pd.Timestamp(today).normalize()
+    label, out = "Exchange balance and flows (Coin Metrics)", []
+    last = e.index[-1]
+    if (today - last).days > EXCH["stale_days"]:
+        out.append(dict(label=label, date=last, detail=f"last value is {(today - last).days} days old "
+                        f"(limit {EXCH['stale_days']})"))
+    bal = e["SplyExNtv"]
+    if not EXCH["lo"] <= bal.iloc[-1] <= EXCH["hi"]:
+        out.append(dict(label=label, date=last, detail=f"balance reads {bal.iloc[-1]:,.0f} BTC, outside the plausible "
+                        f"{EXCH['lo'] / 1e6:.0f}-{EXCH['hi'] / 1e6:.0f}M BTC"))
+    recent = e[e.index > last - pd.Timedelta(days=EXCH["lookback"])]
+    net = recent["FlowInExNtv"] - recent["FlowOutExNtv"]
+    for d, v in net[net.abs() > EXCH["net_day"]].items():
+        out.append(dict(label=label, date=d, detail=f"net flow of {v:+,.0f} BTC in one day (history: at most about "
+                        "95k); confirm before reading anything into it"))
+    gap = (bal.diff() - (e["FlowInExNtv"] - e["FlowOutExNtv"]))[recent.index]
+    for d, v in gap[gap.abs() > EXCH["jump"]].items():
+        out.append(dict(label=label, date=d, detail=f"balance moved {v:+,.0f} BTC more than the flows explain: "
+                        "Coin Metrics probably labelled new exchange wallets"))
+    st = status
+    if st is None and (Path(data_dir) / "fetch_status.json").exists():
+        import json
+        st = json.loads((Path(data_dir) / "fetch_status.json").read_text())
+    r = ((st or {}).get("revisions") or {}).get("SplyExNtv") or {}
+    if r.get("max_pct", 0) > EXCH["revision_pct"]:
+        out.append(dict(label=label, date=pd.Timestamp(r.get("date", today)),
+                        detail=f"Coin Metrics changed past balances by up to {r['max_pct']:.1f}% "
+                               f"({r.get('rows_changed', '?')} days), usually after labelling more exchange wallets; "
+                               "the charts use the new values"))
+    return out
