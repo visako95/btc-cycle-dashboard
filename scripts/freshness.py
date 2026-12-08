@@ -132,7 +132,7 @@ def sanity(data_dir, today, status=None):
 # a buy or sell alert as unsafe and never fail the daily check. Limits from Coin Metrics history 2016-2026: the balance
 # stayed between 1.4M and 3.2M BTC; the largest one-day net flow was about 95k BTC; the balance change matched
 # inflow minus outflow on 99% of days (a gap means Coin Metrics labelled new exchange wallets).
-EXCH = dict(stale_days=5, lo=1.0e6, hi=5.0e6, net_day=150_000, jump=5_000, revision_pct=1.0, lookback=7)
+EXCH = dict(stale_days=5, lo=1.0e6, hi=5.0e6, net_day=150_000, revision_pct=1.0, lookback=7)
 
 
 def exchange_check(data_dir, today, status=None):
@@ -162,10 +162,8 @@ def exchange_check(data_dir, today, status=None):
     for d, v in net[net.abs() > EXCH["net_day"]].items():
         out.append(dict(label=label, date=d, detail=f"net flow of {v:+,.0f} BTC in one day (history: at most about "
                         "95k); confirm before reading anything into it"))
-    gap = (bal.diff() - (e["FlowInExNtv"] - e["FlowOutExNtv"]))[recent.index]
-    for d, v in gap[gap.abs() > EXCH["jump"]].items():
-        out.append(dict(label=label, date=d, detail=f"balance moved {v:+,.0f} BTC more than the flows explain: "
-                        "Coin Metrics probably labelled new exchange wallets"))
+    # Wallet-labelling jumps (reported balance moves with no flow) are not flagged here: in 2026 they happen about twice
+    # a month, and the chart already handles them (balance built from flows, jumps marked), so they are not data errors.
     st = status
     if st is None and (Path(data_dir) / "fetch_status.json").exists():
         import json
