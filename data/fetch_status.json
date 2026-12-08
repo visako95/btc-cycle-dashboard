@@ -31,7 +31,10 @@
       "IssTotUSD",
       "volume_reported_spot_usd_1d",
       "BlkCnt",
-      "HashRate"
+      "HashRate",
+      "SplyExNtv",
+      "FlowInExNtv",
+      "FlowOutExNtv"
     ],
     "metrics_missing": [],
     "last_date": "2026-12-07"
@@ -139,5 +142,5 @@
     "last_date": "2026-12-07",
     "rows": 32
   },
-  "fetched_utc": "2026-12-08 11:01"
+  "fetched_utc": "2026-12-08 11:13"
 }
