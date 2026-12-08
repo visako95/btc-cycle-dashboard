@@ -71,13 +71,7 @@ BGEO_METRICS = {
     "funding-rate": "funding_rate",
     "open-interest-futures": "oi_futures",
     "sth-sopr": "sth_sopr",
-    # added 08 Dec 2026: BTC held by wallet size band, for the whale chart (context only, not used by any rule).
-    # 1K-10K first: new metrics are fetched in this order when the daily call budget is short.
-    "coins-addr-10K-1K-BTC": "band_1k_10k",
-    "coins-addr-10K-BTC": "band_10k_plus",
-    "coins-addr-1K-100-BTC": "band_100_1k",
 }
-BGEO_BANDS = {"band_1k_10k", "band_10k_plus", "band_100_1k"}
 BGEO_REFRESH_H = 40   # each metric about every two days ("a few days behind is fine")
 BGEO_PER_RUN = 9      # free plan: 10 calls an hour
 BGEO_PER_DAY = 14     # free plan: 15 calls a day
@@ -464,9 +458,6 @@ def fetch_bgeometrics():
             parts = ep.split("-")
             camel = parts[0] + "".join(x.capitalize() for x in parts[1:])  # e.g. openInterestFutures = all exchanges
             main = camel if camel in vals else vals[0]
-            if col in BGEO_BANDS:  # field names may differ in case (e.g. coinsAddr10K1KBTC); log what came back
-                main = next((v for v in vals if v.lower() == camel.lower()), main)
-                status.setdefault("bgeometrics_band_fields", {})[ep] = {"fields": vals[:6], "used": main}
             idx = pd.to_datetime(df["d"].astype(str).str[:10], errors="coerce")  # some rows carry times
             ser = pd.Series(pd.to_numeric(df[main], errors="coerce").values, index=idx, name=col)
             ser = ser[ser.index.notna()].groupby(level=0).mean()  # several readings a day -> daily average
@@ -487,43 +478,6 @@ def fetch_bgeometrics():
                              "calls_made": calls, "calls_today": used + calls,
                              "fields": sorted(c.name for c in cols),
                              "last_date": str(pd.concat(cols, axis=1).index.max().date()) if cols else None}
-
-
-def whale_summary():
-    """Wallet size bands (08 Dec 2026): a small summary in fetch_status.json for the data checks in freshness.py.
-    The series themselves stay in the cache (BGeometrics free plan: personal, non-commercial)."""
-    path = CACHE / "bgeometrics.csv"
-    if not path.exists():
-        return
-    bg = pd.read_csv(path, index_col="date", parse_dates=True).sort_index()
-    have = [c for c in ("band_1k_10k", "band_10k_plus", "band_100_1k") if c in bg and bg[c].notna().any()]
-    if "band_1k_10k" not in have:
-        status["whale_bands"] = {"pending": "1K-10K band not fetched yet", "bands": have}
-        return
-    w = bg["band_1k_10k"].dropna()
-    day = (w.pct_change() * 100).dropna()
-    recent = day[day.index >= w.index[-1] - pd.Timedelta(days=7)]
-    big = recent.abs().idxmax() if len(recent) else None
-    out = {"last_date": str(w.index[-1].date()), "first": str(w.index[0].date()), "rows": int(len(w)),
-           "last": {c: round(float(bg[c].dropna().iloc[-1])) for c in have},
-           "max_day_pct_7d": round(float(recent.abs().max()), 2) if len(recent) else 0.0,
-           "max_day_date": str(big.date()) if big is not None else None}
-    # TEMPORARY (08 Dec 2026): month-end values and daily-move spread, to cross-check against CryptoQuant before the
-    # chart is published. Removed once checked.
-    me = w.resample("ME").last().dropna()
-    out["verify"] = {"monthly_1k_10k": {f"{d:%Y-%m}": round(float(v)) for d, v in me.items()},
-                     "day_pct": {"p50": round(float(day.abs().median()), 3), "p99": round(float(day.abs().quantile(0.99)), 2),
-                                 "max": round(float(day.abs().max()), 2)}}
-    dw = w.diff()
-    nbd = {c: bg[c].dropna().diff() for c in ("band_10k_plus", "band_100_1k") if c in have}
-
-    def nb_change(c, d):
-        v = nbd[c].get(d)
-        return round(float(v)) if v is not None and pd.notna(v) else None
-    out["verify"]["top_days"] = [dict(date=f"{d:%Y-%m-%d}", d_1k_10k=round(float(dw[d])),
-                                      **{"d_" + c[5:]: nb_change(c, d) for c in nbd})
-                                 for d in dw.abs().nlargest(8).index]
-    status["whale_bands"] = out
 
 
 def fetch_cryptoquant():
@@ -679,10 +633,6 @@ def main():
         fetch_bgeometrics()
     except Exception as e:  # noqa: BLE001
         status["bgeometrics"] = {"ok": False, "error": clean(e, os.environ.get("BGEOMETRICS_KEY", ""))}
-    try:
-        whale_summary()
-    except Exception as e:  # noqa: BLE001
-        status["whale_bands"] = {"error": str(e)[:200]}
     probe_coinglass()
     for name, fn in (("gold_paxg", fetch_gold), ("stablecoins_defillama", fetch_stablecoins), ("dvol_deribit", fetch_dvol),
                      ("ohlc_bitstamp", fetch_ohlc), ("ecb_eurusd", fetch_ecb)):
