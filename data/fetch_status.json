@@ -92,26 +92,145 @@
     "ok": true,
     "last_date": "2026-12-07"
   },
+  "bgeometrics_band_fields": {
+    "coins-addr-10K-1K-BTC": {
+      "fields": [
+        "coinsAddr10Kto1Kbtc"
+      ],
+      "used": "coinsAddr10Kto1Kbtc"
+    },
+    "coins-addr-10K-BTC": {
+      "fields": [
+        "coinsAddr10Kbtc"
+      ],
+      "used": "coinsAddr10Kbtc"
+    }
+  },
   "bgeometrics": {
     "ok": true,
     "metrics_ok": [
-      "etf-btc-total",
-      "etf-flow-btc",
-      "open-interest-futures",
-      "sth-sopr",
-      "funding-rate"
+      "coins-addr-10K-1K-BTC",
+      "coins-addr-10K-BTC"
     ],
     "metrics_failed": [],
-    "calls_made": 5,
-    "calls_today": 12,
+    "calls_made": 2,
+    "calls_today": 14,
     "fields": [
-      "etf_btc_total",
-      "etf_flow_btc",
-      "funding_rate",
-      "oi_futures",
-      "sth_sopr"
+      "band_10k_plus",
+      "band_1k_10k"
     ],
-    "last_date": "2026-12-06"
+    "last_date": "2026-12-07"
+  },
+  "whale_bands": {
+    "last_date": "2026-12-07",
+    "first": "2022-12-08",
+    "rows": 1437,
+    "last": {
+      "band_1k_10k": 4219109,
+      "band_10k_plus": 3136719
+    },
+    "max_day_pct_7d": 0.49,
+    "max_day_date": "2026-12-05",
+    "verify": {
+      "monthly_1k_10k": {
+        "2022-12": 4577087,
+        "2023-01": 4576480,
+        "2023-02": 4565884,
+        "2023-03": 4547328,
+        "2023-04": 4586031,
+        "2023-05": 4615662,
+        "2023-06": 4666287,
+        "2023-07": 4685691,
+        "2023-08": 4698349,
+        "2023-09": 4701830,
+        "2023-10": 4687368,
+        "2023-11": 4732373,
+        "2023-12": 4693871,
+        "2024-01": 4788320,
+        "2024-02": 4868400,
+        "2024-03": 4918269,
+        "2024-04": 4927656,
+        "2024-05": 4832871,
+        "2024-06": 4791053,
+        "2024-07": 4774861,
+        "2024-08": 4773778,
+        "2024-09": 4768249,
+        "2024-10": 4724391,
+        "2024-11": 4699318,
+        "2024-12": 4612952,
+        "2025-01": 4564277,
+        "2025-02": 4491103,
+        "2025-03": 4550737,
+        "2025-04": 4552249,
+        "2025-05": 4482345,
+        "2025-06": 4471704,
+        "2025-07": 4380811,
+        "2025-08": 4370964,
+        "2025-09": 4329311,
+        "2025-10": 4218943,
+        "2025-11": 4181790,
+        "2025-12": 4242545,
+        "2026-01": 4316918,
+        "2026-02": 4239538,
+        "2026-03": 4221998,
+        "2026-04": 4217864,
+        "2026-05": 4248848,
+        "2026-06": 4242676,
+        "2026-07": 4258036,
+        "2026-08": 4174503,
+        "2026-09": 4191353,
+        "2026-10": 4199480,
+        "2026-11": 4181252,
+        "2026-12": 4219109
+      },
+      "day_pct": {
+        "p50": 0.113,
+        "p99": 0.77,
+        "max": 2.74
+      },
+      "top_days": [
+        {
+          "date": "2024-05-28",
+          "d_1k_10k": -135179,
+          "d_10k_plus": 142100
+        },
+        {
+          "date": "2024-02-28",
+          "d_1k_10k": -66553,
+          "d_10k_plus": -10736
+        },
+        {
+          "date": "2024-03-25",
+          "d_1k_10k": 63581,
+          "d_10k_plus": -60466
+        },
+        {
+          "date": "2025-02-04",
+          "d_1k_10k": -58991,
+          "d_10k_plus": 948
+        },
+        {
+          "date": "2024-12-17",
+          "d_1k_10k": -52956,
+          "d_10k_plus": 1303
+        },
+        {
+          "date": "2025-07-15",
+          "d_1k_10k": 49346,
+          "d_10k_plus": -52047
+        },
+        {
+          "date": "2025-12-31",
+          "d_1k_10k": 43611,
+          "d_10k_plus": -11992
+        },
+        {
+          "date": "2024-03-11",
+          "d_1k_10k": -42360,
+          "d_10k_plus": -4404
+        }
+      ]
+    }
   },
   "gold_paxg": {
     "ok": true,
@@ -143,102 +262,16 @@
   },
   "coinalyze": {
     "ok": true,
-    "symbols": [
-      "BTCUSDT_PERP.A",
-      "BTCUSDC_PERP.A",
-      "BTCUSDT.6",
-      "BTCPERP.6",
-      "BTCUSDT_PERP.3",
-      "BTCUSD_PERP.3",
-      "BTC-PERPETUAL.2",
-      "BTC_USDC-PERPETUAL.2"
-    ],
-    "endpoints": {
-      "open-interest-history": {
-        "symbols": 8,
-        "fields": [
-          "o",
-          "h",
-          "l",
-          "c"
-        ],
-        "first": "2026-11-26"
-      },
-      "funding-rate-history": {
-        "symbols": 8,
-        "fields": [
-          "o",
-          "h",
-          "l",
-          "c"
-        ],
-        "first": "2026-11-26"
-      },
-      "liquidation-history": {
-        "symbols": 6,
-        "fields": [
-          "l",
-          "s"
-        ],
-        "first": "2026-11-26"
-      }
-    },
-    "first": "2026-11-26",
-    "last_date": "2026-12-08"
-  },
-  "cryptoquant_headers": {
-    "x-ratelimit-remaining": "9",
-    "x-ratelimit-limit": "10",
-    "x-ratelimit-reset": "6",
-    "x-credit-cost": "12"
+    "skipped": "fetched 1h ago",
+    "rows": 2513,
+    "first": "2020-01-21",
+    "last_date": "2026-12-07"
   },
   "cryptoquant": {
     "ok": true,
-    "calls_made": 5,
-    "limit_per_call": 7,
-    "endpoints": {
-      "funding-rates": {
-        "rows": 7,
-        "fields": [
-          "cq_funding_funding_rates"
-        ]
-      },
-      "open-interest": {
-        "rows": 7,
-        "fields": [
-          "cq_oi_open_interest"
-        ]
-      },
-      "coinbase-premium-index": {
-        "rows": 7,
-        "fields": [
-          "cq_cbprem_coinbase_premium_gap",
-          "cq_cbprem_coinbase_premium_index",
-          "cq_cbprem_coinbase_premium_gap_usdt_adjusted",
-          "cq_cbprem_coinbase_premium_index_usdt_adjusted"
-        ]
-      },
-      "liquidations": {
-        "rows": 7,
-        "fields": [
-          "cq_liq_long_liquidations",
-          "cq_liq_short_liquidations",
-          "cq_liq_long_liquidations_usd",
-          "cq_liq_short_liquidations_usd"
-        ]
-      },
-      "taker-buy-sell-stats": {
-        "rows": 7,
-        "fields": [
-          "cq_taker_taker_buy_volume",
-          "cq_taker_taker_sell_volume",
-          "cq_taker_taker_buy_ratio",
-          "cq_taker_taker_sell_ratio",
-          "cq_taker_taker_buy_sell_ratio"
-        ]
-      }
-    },
-    "last_date": "2026-12-07"
+    "skipped": "fetched 1h ago (credit guard)",
+    "last_date": "2026-12-07",
+    "rows": 32
   },
-  "fetched_utc": "2026-12-08 09:56"
+  "fetched_utc": "2026-12-08 10:40"
 }
