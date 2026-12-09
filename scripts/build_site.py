@@ -13,6 +13,7 @@ from plotly.subplots import make_subplots
 
 from freshness import sanity as sanity_check
 from freshness import exchange_check
+from freshness import ITC, itc_feed
 from freshness import stale as stale_sources
 from cycle_dates import (BOTTOMS, CYCLE_COLOURS, GENESIS, HALVINGS, HEIGHT_BEFORE_DATA, MIDTERM_YEARS,
                          NEXT_HALVING_EST, NEXT_HALVING_HEIGHT, PEAKS, SEPT_MIDTERM_HIKES)
@@ -906,6 +907,122 @@ def exchange_now(x, notes):
     for r in notes:
         bal_txt += f" ⚠ Data check: {r['detail']} ({r['date']:%d %b %Y})."
     return bal_txt, sc_txt
+
+
+# ---------- Into The Cryptoverse BTC risk (09 Dec 2026) ----------
+# Ben's ITC developer API (his Pro plan; ITC's admin confirmed GitHub use; Ben chose to show it openly). Context only:
+# not used by the score, any plan step or any alert. Readings Ben captured from the ITC app on 06 Dec 2026
+# (claude/itc-capture-checklist-v1.md), shown as hollow markers so the record starts before the API did.
+ITC_APP_RISK = [("2026-12-06 10:15", 0.284, 44900), ("2026-12-06 16:55", 0.300, 46800)]   # UTC, risk, BTC price then
+ITC_APP_LADDER = {"2026-12-06 19:14": {0.5: 79750, 0.7: 127808, 1.0: 226992}}             # exit-calculator "current"
+
+
+def itc_html(ind, d, status):
+    """ITC section (table, chart, status line) and an overview tile; (None, None) when the feed was never set up."""
+    rec = read(DATA / "itc_btc.csv") if (DATA / "itc_btc.csv").exists() else None
+    if rec is None or rec.empty:
+        return None, None
+    rec = rec.sort_index()
+    feed = itc_feed(DATA, datetime.now(timezone.utc).date(), status)
+    r = rec.iloc[-1]
+    risk, close, cd = float(r["risk_at_close"]), float(r["close_usd"]), pd.Timestamp(r["close_date"])
+    ecb = d.get("ecb")
+    eur = float(ecb["usd_per_eur"].dropna().iloc[-1]) if ecb is not None and "usd_per_eur" in ecb else None
+    eu = (lambda x: f"€{x / eur:,.0f}") if eur else (lambda x: "")  # noqa: E731
+    p_now = float(ind["price"].iloc[-1])
+    levels = sorted(c for c in rec.columns if c.startswith("p_r"))
+    rows = [(int(c[3:]) / 100, float(r[c])) for c in levels]
+    tr = []
+    body_rows = sorted([(lv, px, False) for lv, px in rows] + [(risk, close, True)], key=lambda x: x[1])
+    for lv, px, is_now in body_rows:
+        if is_now:
+            tr.append(f'<tr><td class="num"><b>{lv:.2f} now</b><br><span class="dim">{cd:%d %b} close</span></td>'
+                      f'<td class="num"><b>{usd(px)}</b></td><td class="num"><b>{eu(px)}</b></td><td class="num"></td></tr>')
+        else:
+            tr.append(f'<tr><td class="num">{lv:.1f}</td><td class="num">{usd(px)}</td><td class="num">{eu(px)}</td>'
+                      f'<td class="num">{px / p_now - 1:+.0%}</td></tr>')
+    table = ('<div class="tablewrap"><table class="narrow"><thead><tr><th>ITC risk</th><th>BTC (USD)</th>'
+             f'<th>BTC (EUR)</th><th>vs price now</th></tr></thead><tbody>{"".join(tr)}</tbody></table></div>')
+    end = pd.Timestamp(ITC["end"])
+    if feed["state"] == "live":
+        if len(rec) > 1:
+            r0 = rec.iloc[0]
+            chg = (f"Since the first API reading ({rec.index[0]:%d %b}): risk {r0['risk_at_close']:.2f} → {risk:.2f}; "
+                   f"price at risk 1.0 {usd(r0['p_r100'])} → {usd(r['p_r100'])} ({r['p_r100'] / r0['p_r100'] - 1:+.1%}).")
+        else:
+            app1 = ITC_APP_LADDER["2026-12-06 19:14"][1.0]
+            chg = (f"Same model as the ITC app: on 06 Dec the app put risk 1.0 at {usd(app1)}; the API now says "
+                   f"{usd(r['p_r100'])} ({r['p_r100'] / app1 - 1:+.1%}, the ladder moves a little every day).")
+        now_txt = (f"ITC risk <b>{risk:.2f}</b> at the {cd:%d %b %Y} close ({usd(close)}{', ' + eu(close) if eur else ''}). "
+                   f"Ladder fetched {r['fetched_utc']} UTC. {chg}"
+                   + (f" Feed expected to end on {end:%d %b %Y} with the ITC subscription." if cd < end else ""))
+        tile = ("ITC risk (Cowen)", f"{risk:.2f}", f"at {cd:%d %b} close")
+    elif feed["state"] == "ended":
+        now_txt = (f"ITC feed ended; last reading {feed['last']:%d %b %Y}. {feed['detail'][0].upper()}{feed['detail'][1:]}. "
+                   f"Risk was {risk:.2f} at the {cd:%d %b %Y} close. The ladder below is from that day; ITC moves it "
+                   "daily, so it gets less accurate with time. If ITC is renewed, the feed restarts by itself (with a "
+                   "new key, update the ITC_API_KEY secret).")
+        tile = ("ITC risk (Cowen)", f"{risk:.2f}", f"last {cd:%d %b}, feed ended")
+    else:
+        now_txt = (f"⚠ ITC feed problem: {feed['detail']}. Showing the last reading: risk {risk:.2f} at the "
+                   f"{cd:%d %b %Y} close.")
+        tile = ("ITC risk (Cowen)", f"{risk:.2f}", f"at {cd:%d %b} close (feed problem)")
+    # Chart: top = risk record vs this dashboard's score; bottom = the ladder over time vs the BTC close.
+    fig = two_rows((0.5, 0.5))
+    x0 = pd.Timestamp("2026-12-04")
+    x1 = max(end + pd.Timedelta(days=4), rec.index[-1] + pd.Timedelta(days=4))
+    rx = pd.to_datetime(rec["close_date"])
+    fig.add_trace(go.Scatter(x=rx, y=rec["risk_at_close"], name="ITC risk at daily close", mode="lines+markers",
+                             line=dict(color=YELLOW, width=2), marker=dict(size=6),
+                             hovertemplate="ITC risk: %{y:.3f}<extra></extra>"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=[pd.Timestamp(t) for t, _, _ in ITC_APP_RISK], y=[v for _, v, _ in ITC_APP_RISK],
+                             name="ITC app (Ben's screenshots)", mode="markers",
+                             marker=dict(color=YELLOW, size=8, symbol="circle-open", line=dict(width=2)),
+                             customdata=[px for _, _, px in ITC_APP_RISK],
+                             hovertemplate="ITC app: %{y:.3f} at $%{customdata:,.0f}<extra></extra>"), row=1, col=1)
+    sc = ind["score"][x0:]
+    fig.add_trace(line(sc.index, sc, "This dashboard's score (own formula)", NEUTRAL, 1.4, "dash", hover="%{y:.2f}"),
+                  row=1, col=1)
+    for lv, col in ((1.0, RED), (0.7, ORANGE), (0.5, AQUA), (0.3, GREEN)):
+        c = f"p_r{int(lv * 100):03d}"
+        fig.add_trace(go.Scatter(x=rx, y=rec[c], name=f"Price at ITC risk {lv:.1f}", mode="lines+markers",
+                                 line=dict(color=col, width=1.6), marker=dict(size=5), legendgroup=f"l{lv}",
+                                 hovertemplate=f"Risk {lv:.1f}: $%{{y:,.0f}}<extra></extra>"), row=2, col=1)
+        app = [(pd.Timestamp(t), v[lv]) for t, v in ITC_APP_LADDER.items() if lv in v]
+        if app:
+            fig.add_trace(go.Scatter(x=[a for a, _ in app], y=[b for _, b in app], mode="markers", showlegend=False,
+                                     legendgroup=f"l{lv}", marker=dict(color=col, size=8, symbol="circle-open",
+                                                                       line=dict(width=2)),
+                                     hovertemplate=f"ITC app, risk {lv:.1f}: $%{{y:,.0f}}<extra></extra>"), row=2, col=1)
+    pc = ind["price"][x0:]
+    fig.add_trace(line(pc.index, pc, "BTC close", BLUE, 2), row=2, col=1)
+    style(fig, height=520, dates=False)
+    fig.update_layout(legend=dict(y=-0.08, yanchor="top"), margin=dict(b=90))
+    fig.update_xaxes(range=[x0, x1])
+    fig.update_yaxes(range=[0, 1], title_text="risk 0-1", row=1, col=1)
+    ys = np.concatenate([rec[[f"p_r{int(v * 100):03d}" for v in (0.3, 1.0)]].values.ravel(), pc.values])
+    fig.update_yaxes(type="log", title_text="USD", row=2, col=1, **log_ticks(ys))
+    if end < x1:
+        fig.add_vline(x=end, line=dict(color=NEUTRAL, width=1, dash="dot"))
+        fig.add_annotation(x=end, y=1, yref="y domain", text="ITC subscription ends (expected)", showarrow=False,
+                           xanchor="right", font=dict(color=TEXT2, size=10))
+    how = ("Benjamin Cowen's price-based BTC risk (0 to 1) from his Into The Cryptoverse (ITC) developer API, fetched "
+           "with every update; this replaces the weekly ladder screenshots. ITC sends today's ladder (the BTC price "
+           "at each risk level); the risk shown is the latest daily close placed on that ladder, so it can differ a "
+           "little from the app, which uses the live price. The page keeps a daily record of his live readings, "
+           "because ITC recalculates its history: today his chart shows the 2021 top at 0.534, but he says it read "
+           "about 0.92 at the time, so past values on his chart are not what you would have seen then. Context only: "
+           "no plan rule uses it. On 07 Dec 2026 his risk-based buying and selling was tested against this plan, and "
+           "the plan was kept. The feed stops when the ITC subscription ends (expected "
+           f"{end:%d %b %Y}); the record and the last ladder then stay here, marked as ended.")
+    cap = ("Top: ITC risk at each daily close (yellow); hollow circles are Ben's readings from the ITC app on 06 Dec. "
+           "Grey dashed: this dashboard's own overall score, a different formula that reads lower since 2022. Bottom: "
+           "the ladder over time, the BTC price ITC puts at risk 0.3, 0.5, 0.7 and 1.0 (log scale), with the BTC close "
+           "in blue; hollow circles are the ITC app's exit calculator on 06 Dec. Dotted line: expected end of the feed. "
+           "Data: Into The Cryptoverse (ITC), shown with Ben's Pro plan.")
+    sec = (f'<section id="itc"><h3>Into The Cryptoverse BTC risk (Cowen)</h3><p class="how">{how}</p>'
+           f'<p class="now">{now_txt}</p>{table}{html_fig(fig, "itc-fig")}<p class="how">{cap}</p></section>')
+    return sec, tile
 
 
 def html_fig(fig, div_id):
@@ -2066,8 +2183,8 @@ week, using only data known that week. Dotted line: today's count. {". ".join(le
 <p class="how">Sources: Coin Metrics (price, MVRV, miner income, hashrate), Bitstamp (volume), alternative.me (Fear &amp; Greed),
 FRED (dollar, yields), gold from PAXG on Kraken and, before Oct 2019, monthly averages (so the 2018 gold cell is approximate),
 DefiLlama (stablecoins). Every row updates daily; a reading older than its limit shows "stale" instead of a value.
-Cowen's ITC risk levels are not used anywhere on this page: they sit behind his paid login, with no feed we may use or publish.
-The "risk score" row is our own formula from Coin Metrics data (power-law position, Mayer multiple, 1-year return, MVRV,
+Cowen's ITC risk is shown in its own section (<a href="#itc">ITC risk</a>, from Ben's ITC plan) and is not one of these
+rows. The "risk score" row is our own formula from Coin Metrics data (power-law position, Mayer multiple, 1-year return, MVRV,
 MVRV Z-score, Puell), not Cowen's, and its values differ from his. Google search interest is left out (no reliable free feed).
 Context only: none of these rows triggers a buy or a sell.</p></section>"""
 
@@ -2236,6 +2353,9 @@ def build():
         tiles.append(("Fear & Greed", f"{int(fng['value'].iloc[-1])}", f"{fng['value_classification'].iloc[-1]}"))
     if "realised" in ind:
         tiles.append(("Realised price", usd(ind["realised"].iloc[-1]), f"MVRV {ind['mvrv'].iloc[-1]:.2f}"))
+    itc_sec, itc_tile = itc_html(ind, d, status)   # Into The Cryptoverse BTC risk (context only)
+    if itc_tile:
+        tiles.append(itc_tile)
 
     chip = {"low": '<span class="chip low">● Past-low zone</span>',
             "top": '<span class="chip top">▲ Past-top zone</span>',
@@ -2451,6 +2571,8 @@ monthly amounts; never average down with borrowed money.</td></tr>
                 "multiple, 1-year ROI. On-chain: MVRV, MVRV Z-score, Puell multiple. Past cycle lows read 0.05-0.10 "
                 "and tops 0.6-0.95 (this dashboard's own formula).",
                 fig, "Inputs now: " + ", ".join(f"{k} {v:.2f}" for k, v in parts.items()) + ".")
+    if itc_sec:
+        body.append(itc_sec)
 
     fig = go.Figure()
     for col, name, color, dash in (("hi2", "+2 SD", RED, "dot"), ("hi1", "+1 SD", RED, "dash"),
@@ -3083,7 +3205,7 @@ REFERENCES = [
 
 def render(body, notes, now, last):
     note_html = "".join(f'<div class="note">{n}</div>' for n in notes)
-    nav = "".join(f'<a href="#{sid}">{t}</a>' for sid, t in (("overview", "Overview"), ("plan", "Plan"), ("pa", "Price action"), ("buyplan", "Buy plan"), ("bottom", "Bottom checklist"), ("exit", "Exit planner"), ("monitor", "Cycle break"), ("valuation", "Valuation"),
+    nav = "".join(f'<a href="#{sid}">{t}</a>' for sid, t in (("overview", "Overview"), ("plan", "Plan"), ("pa", "Price action"), ("buyplan", "Buy plan"), ("bottom", "Bottom checklist"), ("exit", "Exit planner"), ("monitor", "Cycle break"), ("valuation", "Valuation"), ("itc", "ITC risk"),
                                                               ("onchain", "On-chain"), ("timing", "Cycle timing"),
                                                               ("macro", "Macro"), ("refs", "Links")))
     refs = "".join(f'<li><a href="{u}" rel="noopener">{n}</a>{" - " + d if d else ""}</li>' for n, u, d in REFERENCES)

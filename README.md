@@ -1,6 +1,6 @@
 # BTC cycle dashboard
 
-A personal Bitcoin cycle dashboard built from free data only. It updates itself every morning.
+A personal Bitcoin cycle dashboard built from free data, plus one paid source: the owner's Into The Cryptoverse plan for the ITC risk section. It updates itself every morning.
 
 ## What it shows
 - Power-law (log regression) bands and distance from fair value
@@ -9,6 +9,7 @@ A personal Bitcoin cycle dashboard built from free data only. It updates itself 
 - Realised price, MVRV, MVRV Z-score, Puell multiple
 - ROI from each cycle peak, cycle low and halving; midterm-year year-to-date ROI; ROI after September midterm rate hikes; running 1-year ROI; drawdown
 - Weekly spot volume, Crypto Fear & Greed Index, US net liquidity and a liquidity tightness gauge
+- Into The Cryptoverse (Benjamin Cowen) BTC risk and its risk-to-price ladder, with a daily record from 09 Dec 2026 (context only; not used by the plan or alerts)
 
 ## Plan and alerts
 The Plan section turns the cycle rules into dated steps: re-entry now, selling at the next top
@@ -32,5 +33,6 @@ The liquidity charts need a free FRED API key, stored as the repository secret `
 - [Kraken](https://www.kraken.com/) public price feed, only for recent days Coin Metrics has not yet published
 - [alternative.me](https://alternative.me/crypto/fear-and-greed-index/) Crypto Fear & Greed Index
 - [FRED](https://fred.stlouisfed.org/), Federal Reserve Bank of St. Louis
+- [Into The Cryptoverse](https://intothecryptoverse.com/) developer API, with the owner's Pro plan (repository secret `ITC_API_KEY`). The feed stops when that subscription ends (expected 05 Jan 2027); the record stays in `data/itc_btc.csv`.
 
 Personal, non-commercial use. Not financial advice.

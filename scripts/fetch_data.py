@@ -539,16 +539,43 @@ def fetch_cryptoquant():
 
 # Into The Cryptoverse (ITC) developer API, added 09 Dec 2026 at Ben's request (included in his ITC Pro plan; ITC's
 # admin confirmed GitHub use). Price-based risk model for BTC: today's risk and the risk-to-price ladder. Context only:
-# never used in the score, a plan step or an alert. 10 calls a minute per key; this makes 1 call per run (plus a
-# one-off look at the API's own documentation). The key stops working when the subscription ends (expected 05 Jan 2027):
-# the fetch then reports "ended" and the saved record stays as it is.
+# never used in the score, a plan step or an alert. 10 calls a minute per key; this makes 1 call per run. Its reply has
+# today's ladder only (no history), so data/itc_btc.csv keeps the daily record. The key stops working when the
+# subscription ends (expected 05 Jan 2027): the fetch then reports "ended" and the saved record stays as it is.
 ITC_BASE = "https://app.intothecryptoverse.com"
 ITC_BTC = ITC_BASE + "/api/v2/risk-models/price-based/crypto/BTC"
-ITC_DOC_GUESSES = ("/api/v2/docs-json", "/api/v2/swagger.json", "/api/v2/openapi.json", "/api/docs-json",
-                   "/swagger.json", "/openapi.json", "/api-docs")
+ITC_LEVELS = [round(x / 10, 1) for x in range(11)]   # ladder prices kept in the daily record: risk 0.0, 0.1 ... 1.0
 
 
-def fetch_itc():
+def itc_tables(body):
+    """The two tables in ITC's reply: price -> risk ("USD", 2,500 USD steps) and risk -> price ("USD-RISK",
+    0.025 risk steps). Returns two sorted lists of (x, y); raises if either is missing or malformed."""
+    data = (body or {}).get("data") or {}
+    p2r = sorted((float(a), float(b)) for a, b in data["USD"])
+    r2p = sorted((float(a), float(b)) for a, b in data["USD-RISK"])
+    if len(p2r) < 10 or len(r2p) < 10:
+        raise ValueError(f"ITC tables too short ({len(p2r)}, {len(r2p)} rows)")
+    return p2r, r2p
+
+
+def itc_record(body, fetched, price):
+    """One row of the daily record: today's ladder at risk 0.0-1.0, and ITC risk at the latest daily close
+    (ITC's reply has no current reading of its own: the risk is the close placed on today's ladder)."""
+    import numpy as np
+    p2r, r2p = itc_tables(body)
+    px, rk = zip(*p2r)
+    row = {"date": fetched[:10], "fetched_utc": fetched}
+    if price is not None and len(price):
+        close = float(price.iloc[-1])
+        row.update(close_date=str(price.index[-1].date()), close_usd=round(close, 2),
+                   risk_at_close=round(float(np.interp(close, px, rk)), 4))
+    rr, pp = zip(*r2p)
+    for lv in ITC_LEVELS:
+        row[f"p_r{int(lv * 100):03d}"] = round(float(np.interp(lv, rr, pp)), 2)
+    return row
+
+
+def fetch_itc(price=None):
     key = os.environ.get("ITC_API_KEY", "").strip()
     if not key:
         status["itc"] = {"ok": False, "error": "no key (repository secret ITC_API_KEY not found)"}
@@ -556,34 +583,24 @@ def fetch_itc():
     now = datetime.now(timezone.utc)
     r = requests.get(ITC_BTC, params={"format": "json"}, headers={**HEADERS, "X-Api-Key": key,
                      "Accept": "application/json"}, timeout=40)
+    rec_f = DATA / "itc_btc.csv"
+    last_rec = pd.read_csv(rec_f)["date"].max() if rec_f.exists() else None
     if r.status_code in (401, 402, 403):
-        status["itc"] = {"ok": False, "http": r.status_code, "ended": True,
+        status["itc"] = {"ok": False, "http": r.status_code, "ended": True, "last_date": last_rec,
                          "error": f"key rejected (HTTP {r.status_code}): subscription ended or key disabled; "
                                   f"{clean(r.text[:120], key)}"}
         return
     r.raise_for_status()
     body = r.json()
-    raw = {"fetched_utc": now.strftime("%Y-%m-%d %H:%M"), "source": ITC_BTC, "response": body}
-    (DATA / "itc_btc_raw.json").write_text(json.dumps(raw, indent=1))
-    shape = ({k: type(v).__name__ for k, v in body.items()} if isinstance(body, dict)
-             else f"list of {len(body)}" if isinstance(body, list) else type(body).__name__)
-    status["itc"] = {"ok": True, "http": r.status_code, "fetched_utc": raw["fetched_utc"], "shape": shape}
-    # One-off: find the API's own documentation (which endpoints exist, e.g. whether history is available).
-    doc_f = DATA / "itc_api_paths.json"
-    if not doc_f.exists():
-        for path in ITC_DOC_GUESSES:
-            try:
-                d = requests.get(ITC_BASE + path, headers={**HEADERS, "X-Api-Key": key}, timeout=20)
-                js = d.json() if "json" in d.headers.get("content-type", "") else {}
-            except Exception:  # noqa: BLE001
-                continue
-            if isinstance(js, dict) and js.get("paths"):
-                doc_f.write_text(json.dumps({"doc_url": ITC_BASE + path, "paths": {
-                    p: {m: (op.get("summary") or op.get("description") or "")[:200] for m, op in v.items()
-                        if isinstance(op, dict)} for p, v in js["paths"].items()}}, indent=1))
-                break
-            time.sleep(1)
-
+    fetched = now.strftime("%Y-%m-%d %H:%M")
+    row = itc_record(body, fetched, price)   # raises on a changed format, so a bad reply never replaces a good one
+    (DATA / "itc_btc_raw.json").write_text(json.dumps({"fetched_utc": fetched, "source": ITC_BTC, "response": body},
+                                                      indent=1))
+    rec = pd.read_csv(rec_f) if rec_f.exists() else pd.DataFrame()
+    rec = pd.concat([rec[rec["date"] != row["date"]] if not rec.empty else rec, pd.DataFrame([row])])
+    rec.sort_values("date").to_csv(rec_f, index=False)   # one row per UTC day; the day's latest fetch wins
+    status["itc"] = {"ok": True, "http": r.status_code, "fetched_utc": fetched, "last_date": row["date"],
+                     "rows": int(len(rec)), "risk_at_close": row.get("risk_at_close"), "close_date": row.get("close_date")}
 
 def probe_coinglass():
     """One-off check of what the CoinGlass key can access (no plan = no data)."""
@@ -701,7 +718,7 @@ def main():
     except Exception as e:  # noqa: BLE001
         status["cryptoquant"] = {"ok": False, "error": clean(e, os.environ.get("CRYPTOQUANT_KEY", ""))}
     try:
-        fetch_itc()
+        fetch_itc(btc["PriceUSD"].dropna())
     except Exception as e:  # noqa: BLE001
         status["itc"] = {"ok": False, "error": clean(e, os.environ.get("ITC_API_KEY", ""))}
 

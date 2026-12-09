@@ -175,3 +175,72 @@ def exchange_check(data_dir, today, status=None):
                                f"({r.get('rows_changed', '?')} days), usually after labelling more exchange wallets; "
                                "the charts use the new values"))
     return out
+
+
+# Into The Cryptoverse BTC risk (09 Dec 2026): Cowen's price-based risk ladder from Ben's ITC developer API. Context
+# only, like the exchange charts: notes go to the chart and the freshness log, never to a buy or sell alert, and never
+# fail the daily check. The API key stops working when Ben's ITC subscription ends (expected 05 Jan 2027): from a few
+# days before that date a rejected key is expected, so it is reported once as "info" (feed ended), not as a problem.
+ITC = dict(end="2027-01-05", grace_days=3, stale_days=3, ladder_jump_pct=10.0)
+
+
+def itc_feed(data_dir, today, status=None):
+    """State of the ITC feed: dict(state=..., last=Timestamp or None, detail=str).
+    state: 'none' (never set up), 'live', 'ended' (key rejected around the expected end), 'problem'."""
+    import json
+    data_dir, today = Path(data_dir), pd.Timestamp(today).normalize()
+    st = status
+    if st is None and (data_dir / "fetch_status.json").exists():
+        st = json.loads((data_dir / "fetch_status.json").read_text())
+    s = (st or {}).get("itc") or {}
+    rec_f = data_dir / "itc_btc.csv"
+    last = pd.Timestamp(pd.read_csv(rec_f)["date"].max()) if rec_f.exists() else None
+    end = pd.Timestamp(ITC["end"])
+    near_end = today >= end - pd.Timedelta(days=ITC["grace_days"])
+    if not s and last is None:
+        return dict(state="none", last=None, detail="")
+    if s.get("ended") or (near_end and not s.get("ok") and last is not None
+                          and (today - last).days > ITC["stale_days"]):
+        if near_end:
+            why = "ITC no longer accepts the key" if s.get("ended") else "the ITC feed has stopped"
+            return dict(state="ended", last=last, detail=f"{why}, as expected when the subscription ends "
+                        f"on {end:%d %b %Y}; the record and the last ladder are kept")
+        return dict(state="problem", last=last, detail=f"ITC rejected the key (HTTP {s.get('http')}) before the "
+                    f"expected end on {end:%d %b %Y}: check the ITC subscription or the ITC_API_KEY secret")
+    if s and not s.get("ok"):
+        return dict(state="problem", last=last, detail=f"fetch failed: {str(s.get('error', ''))[:140]}")
+    if last is not None and (today - last).days > ITC["stale_days"]:
+        return dict(state="problem", last=last, detail=f"last reading is {(today - last).days} days old "
+                    f"(limit {ITC['stale_days']})")
+    return dict(state="live", last=last, detail="")
+
+
+def itc_check(data_dir, today, status=None):
+    """Notes on the ITC data (label, date, detail, info). Empty when fine or never set up."""
+    data_dir, today = Path(data_dir), pd.Timestamp(today).normalize()
+    label = "ITC BTC risk (Into The Cryptoverse API)"
+    f = itc_feed(data_dir, today, status)
+    if f["state"] == "none":
+        return []
+    out = []
+    if f["state"] in ("ended", "problem"):
+        out.append(dict(label=label, date=f["last"] if f["last"] is not None else today, detail=f["detail"],
+                        info=f["state"] == "ended"))
+    rec_f = data_dir / "itc_btc.csv"
+    if rec_f.exists():
+        rec = pd.read_csv(rec_f).sort_values("date")
+        if len(rec):
+            r = rec.iloc[-1]
+            d = pd.Timestamp(r["date"])
+            lad = [r[c] for c in sorted(c for c in rec.columns if c.startswith("p_r"))]
+            if "risk_at_close" in r and pd.notna(r["risk_at_close"]) and not 0 <= r["risk_at_close"] <= 1:
+                out.append(dict(label=label, date=d, detail=f"risk reads {r['risk_at_close']}, outside 0-1", info=False))
+            if any(not (b > a > 0) for a, b in zip(lad, lad[1:])):
+                out.append(dict(label=label, date=d, detail="ladder prices do not rise with risk; ITC may have "
+                                "changed its reply format", info=False))
+            if len(rec) > 1 and "p_r100" in rec:
+                jump = (r["p_r100"] / rec["p_r100"].iloc[-2] - 1) * 100
+                if abs(jump) > ITC["ladder_jump_pct"]:
+                    out.append(dict(label=label, date=d, detail=f"the price at risk 1.0 moved {jump:+.0f}% since the "
+                                    "previous reading (normal: under 1% a day); ITC may have recalibrated", info=False))
+    return out
