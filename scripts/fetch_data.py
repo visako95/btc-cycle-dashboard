@@ -537,6 +537,54 @@ def fetch_cryptoquant():
                              "last_date": str(pd.concat(frames, axis=1).index.max().date()) if frames else None}
 
 
+# Into The Cryptoverse (ITC) developer API, added 09 Dec 2026 at Ben's request (included in his ITC Pro plan; ITC's
+# admin confirmed GitHub use). Price-based risk model for BTC: today's risk and the risk-to-price ladder. Context only:
+# never used in the score, a plan step or an alert. 10 calls a minute per key; this makes 1 call per run (plus a
+# one-off look at the API's own documentation). The key stops working when the subscription ends (expected 05 Jan 2027):
+# the fetch then reports "ended" and the saved record stays as it is.
+ITC_BASE = "https://app.intothecryptoverse.com"
+ITC_BTC = ITC_BASE + "/api/v2/risk-models/price-based/crypto/BTC"
+ITC_DOC_GUESSES = ("/api/v2/docs-json", "/api/v2/swagger.json", "/api/v2/openapi.json", "/api/docs-json",
+                   "/swagger.json", "/openapi.json", "/api-docs")
+
+
+def fetch_itc():
+    key = os.environ.get("ITC_API_KEY", "").strip()
+    if not key:
+        status["itc"] = {"ok": False, "error": "no key (repository secret ITC_API_KEY not found)"}
+        return
+    now = datetime.now(timezone.utc)
+    r = requests.get(ITC_BTC, params={"format": "json"}, headers={**HEADERS, "X-Api-Key": key,
+                     "Accept": "application/json"}, timeout=40)
+    if r.status_code in (401, 402, 403):
+        status["itc"] = {"ok": False, "http": r.status_code, "ended": True,
+                         "error": f"key rejected (HTTP {r.status_code}): subscription ended or key disabled; "
+                                  f"{clean(r.text[:120], key)}"}
+        return
+    r.raise_for_status()
+    body = r.json()
+    raw = {"fetched_utc": now.strftime("%Y-%m-%d %H:%M"), "source": ITC_BTC, "response": body}
+    (DATA / "itc_btc_raw.json").write_text(json.dumps(raw, indent=1))
+    shape = ({k: type(v).__name__ for k, v in body.items()} if isinstance(body, dict)
+             else f"list of {len(body)}" if isinstance(body, list) else type(body).__name__)
+    status["itc"] = {"ok": True, "http": r.status_code, "fetched_utc": raw["fetched_utc"], "shape": shape}
+    # One-off: find the API's own documentation (which endpoints exist, e.g. whether history is available).
+    doc_f = DATA / "itc_api_paths.json"
+    if not doc_f.exists():
+        for path in ITC_DOC_GUESSES:
+            try:
+                d = requests.get(ITC_BASE + path, headers={**HEADERS, "X-Api-Key": key}, timeout=20)
+                js = d.json() if "json" in d.headers.get("content-type", "") else {}
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(js, dict) and js.get("paths"):
+                doc_f.write_text(json.dumps({"doc_url": ITC_BASE + path, "paths": {
+                    p: {m: (op.get("summary") or op.get("description") or "")[:200] for m, op in v.items()
+                        if isinstance(op, dict)} for p, v in js["paths"].items()}}, indent=1))
+                break
+            time.sleep(1)
+
+
 def probe_coinglass():
     """One-off check of what the CoinGlass key can access (no plan = no data)."""
     key = os.environ.get("COINGLASS_KEY", "").strip()
@@ -652,6 +700,10 @@ def main():
         fetch_cryptoquant()
     except Exception as e:  # noqa: BLE001
         status["cryptoquant"] = {"ok": False, "error": clean(e, os.environ.get("CRYPTOQUANT_KEY", ""))}
+    try:
+        fetch_itc()
+    except Exception as e:  # noqa: BLE001
+        status["itc"] = {"ok": False, "error": clean(e, os.environ.get("ITC_API_KEY", ""))}
 
     status["fetched_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     (DATA / "fetch_status.json").write_text(json.dumps(status, indent=2))

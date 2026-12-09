@@ -42,6 +42,8 @@ jobs:
           COINALYZE_KEY: ${{ secrets.COINALYZE_KEY || secrets.COINALYZE_API_KEY || secrets.COINALYZE || secrets.COINALYSE_KEY || secrets.COINALYSE_API_KEY || secrets.COINALYSE || secrets.COINALYZE_API || secrets.COINALYSE_API }}
           # free Basic plan; whichever name the secret was saved under
           CRYPTOQUANT_KEY: ${{ secrets.CRYPTOQUANT_KEY || secrets.CRYPTOQUANT_API_KEY || secrets.CRYPTOQUANT || secrets.CRYPTOQUANT_API || secrets.CQ_KEY || secrets.CQ_API_KEY || secrets.CRYPTOQUANT_TOKEN }}
+          # Into The Cryptoverse developer API (Ben's Pro plan; expected to stop when the subscription ends, 05 Jan 2027)
+          ITC_API_KEY: ${{ secrets.ITC_API_KEY || secrets.ITC_KEY || secrets.ITC_API || secrets.ITC || secrets.ICT_API_KEY || secrets.ICT_KEY || secrets.ICT_API || secrets.ICT || secrets.INTOTHECRYPTOVERSE_API_KEY || secrets.INTOTHECRYPTOVERSE_KEY || secrets.CRYPTOVERSE_API_KEY || secrets.ITC_TOKEN }}
       - name: Build dashboard
         run: python scripts/build_site.py
       - name: Save data to the repo
