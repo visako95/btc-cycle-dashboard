@@ -66,7 +66,7 @@
   },
   "fred_RRPONTSYD": {
     "ok": true,
-    "last_date": "2026-12-08"
+    "last_date": "2026-12-09"
   },
   "fred_WTREGEN": {
     "ok": true,
@@ -74,15 +74,15 @@
   },
   "fred_DGS2": {
     "ok": true,
-    "last_date": "2026-12-07"
+    "last_date": "2026-12-08"
   },
   "fred_DGS10": {
     "ok": true,
-    "last_date": "2026-12-07"
+    "last_date": "2026-12-08"
   },
   "fred_DFF": {
     "ok": true,
-    "last_date": "2026-12-07"
+    "last_date": "2026-12-08"
   },
   "fred_DTWEXBGS": {
     "ok": true,
@@ -136,25 +136,25 @@
   },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 12h ago",
+    "skipped": "fetched 14h ago",
     "rows": 2514,
     "first": "2020-01-21",
     "last_date": "2026-12-08"
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 12h ago (credit guard)",
+    "skipped": "fetched 14h ago (credit guard)",
     "last_date": "2026-12-08",
     "rows": 33
   },
   "itc": {
     "ok": true,
     "http": 200,
-    "fetched_utc": "2026-12-09 18:56",
+    "fetched_utc": "2026-12-09 21:17",
     "last_date": "2026-12-09",
     "rows": 1,
     "risk_at_close": 0.3099,
     "close_date": "2026-12-08"
   },
-  "fetched_utc": "2026-12-09 18:56"
+  "fetched_utc": "2026-12-09 21:17"
 }
