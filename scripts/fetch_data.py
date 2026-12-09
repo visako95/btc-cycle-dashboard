@@ -721,6 +721,14 @@ def main():
         fetch_itc(btc["PriceUSD"].dropna())
     except Exception as e:  # noqa: BLE001
         status["itc"] = {"ok": False, "error": clean(e, os.environ.get("ITC_API_KEY", ""))}
+    # From a few days before the ITC subscription's expected end, a failing ITC fetch is the expected end of the feed,
+    # not a fault: mark it ok (ended) so daily checks stay quiet; check_fresh.py logs it once a day as "info".
+    from freshness import ITC
+    it = status.get("itc") or {}
+    near_end = datetime.now(timezone.utc).date() >= (pd.Timestamp(ITC["end"]) - pd.Timedelta(days=ITC["grace_days"])).date()
+    if near_end and not it.get("ok") and "no key" not in str(it.get("error", "")):
+        status["itc"] = {**it, "ok": True, "ended": True,
+                         "note": f"feed ended as expected with the ITC subscription (about {ITC['end']}); record kept"}
 
     status["fetched_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     (DATA / "fetch_status.json").write_text(json.dumps(status, indent=2))
