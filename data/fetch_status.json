@@ -143,18 +143,18 @@
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 11h ago (credit guard)",
+    "skipped": "fetched 12h ago (credit guard)",
     "last_date": "2026-12-08",
     "rows": 33
   },
   "itc": {
     "ok": true,
     "http": 200,
-    "fetched_utc": "2026-12-09 18:20",
-    "shape": {
-      "data": "dict",
-      "status": "str"
-    }
+    "fetched_utc": "2026-12-09 18:27",
+    "last_date": "2026-12-09",
+    "rows": 1,
+    "risk_at_close": 0.3099,
+    "close_date": "2026-12-08"
   },
-  "fetched_utc": "2026-12-09 18:20"
+  "fetched_utc": "2026-12-09 18:27"
 }
