@@ -42,7 +42,7 @@
       "FlowOutExNtv"
     ],
     "metrics_missing": [],
-    "last_date": "2026-12-08"
+    "last_date": "2026-12-09"
   },
   "price_check": {
     "days": 30,
@@ -52,13 +52,13 @@
   "kraken": {
     "ok": true,
     "days_filled": 0,
-    "coinmetrics_price_last": "2026-12-08"
+    "coinmetrics_price_last": "2026-12-09"
   },
-  "btc_price_last": "2026-12-08",
-  "btc_onchain_last": "2026-12-08",
+  "btc_price_last": "2026-12-09",
+  "btc_onchain_last": "2026-12-09",
   "fear_greed": {
     "ok": true,
-    "last_date": "2026-12-09"
+    "last_date": "2026-12-10"
   },
   "fred_WALCL": {
     "ok": true,
@@ -102,31 +102,53 @@
   },
   "bgeometrics": {
     "ok": true,
-    "skipped": "nothing due",
-    "calls_today": 0,
-    "last_date": "2026-12-08"
+    "metrics_ok": [
+      "supply-profit",
+      "lth-realized-price",
+      "bitcoin-dominance",
+      "stablecoin-supply",
+      "terminal-price",
+      "etf-btc-total",
+      "etf-flow-btc"
+    ],
+    "metrics_failed": [
+      "nupl: HTTPSConnectionPool(host='bitcoin-data.com', port=443): Max retries exceeded with url: /v1/nupl?token=*** (Caused by NewConnectionError(\"HTTPSConnection(host='bitcoin-data.com', port=443): Failed to e",
+      "sth-realized-price: HTTPSConnectionPool(host='bitcoin-data.com', port=443): Max retries exceeded with url: /v1/sth-realized-price?token=*** (Caused by NewConnectionError(\"HTTPSConnection(host='bitcoin-data.com', port=443"
+    ],
+    "calls_made": 9,
+    "calls_today": 9,
+    "fields": [
+      "btc_dominance",
+      "etf_btc_total",
+      "etf_flow_btc",
+      "lth_realized_price",
+      "stablecoin_supply",
+      "supply_profit",
+      "terminal_price"
+    ],
+    "last_date": "2026-12-10"
   },
   "gold_paxg": {
     "ok": true,
     "first": "2019-10-30",
-    "last_date": "2026-12-08"
+    "last_date": "2026-12-09"
   },
   "stablecoins_defillama": {
     "ok": true,
     "first": "2017-11-29",
-    "last_date": "2026-12-09"
+    "last_date": "2026-12-10"
   },
   "dvol_deribit": {
     "ok": true,
     "first": "2021-03-24",
-    "last_date": "2026-12-09"
+    "last_date": "2026-12-10"
   },
   "ohlc_bitstamp": {
     "ok": true,
     "calls": 1,
     "first": "2011-08-18",
-    "last_date": "2026-12-09",
-    "rows": 5593
+    "last_date": "2026-12-10",
+    "rows": 5594
   },
   "ecb_eurusd": {
     "ok": true,
@@ -136,25 +158,111 @@
   },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 16h ago",
-    "rows": 2514,
-    "first": "2020-01-21",
-    "last_date": "2026-12-08"
+    "symbols": [
+      "BTCUSDT_PERP.A",
+      "BTCUSDC_PERP.A",
+      "BTCUSDT.6",
+      "BTCPERP.6",
+      "BTCUSDT_PERP.3",
+      "BTCUSD_PERP.3",
+      "BTC-PERPETUAL.2",
+      "BTC_USDC-PERPETUAL.2"
+    ],
+    "endpoints": {
+      "open-interest-history": {
+        "symbols": 8,
+        "fields": [
+          "o",
+          "h",
+          "l",
+          "c"
+        ],
+        "first": "2026-11-28"
+      },
+      "funding-rate-history": {
+        "symbols": 8,
+        "fields": [
+          "o",
+          "h",
+          "l",
+          "c"
+        ],
+        "first": "2026-11-28"
+      },
+      "liquidation-history": {
+        "symbols": 6,
+        "fields": [
+          "l",
+          "s"
+        ],
+        "first": "2026-11-28"
+      }
+    },
+    "first": "2026-11-28",
+    "last_date": "2026-12-10"
+  },
+  "cryptoquant_headers": {
+    "x-ratelimit-reset": "6",
+    "x-ratelimit-limit": "10",
+    "x-ratelimit-remaining": "9",
+    "x-credit-cost": "12"
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 16h ago (credit guard)",
-    "last_date": "2026-12-08",
-    "rows": 33
+    "calls_made": 5,
+    "limit_per_call": 7,
+    "endpoints": {
+      "funding-rates": {
+        "rows": 7,
+        "fields": [
+          "cq_funding_funding_rates"
+        ]
+      },
+      "open-interest": {
+        "rows": 7,
+        "fields": [
+          "cq_oi_open_interest"
+        ]
+      },
+      "coinbase-premium-index": {
+        "rows": 7,
+        "fields": [
+          "cq_cbprem_coinbase_premium_gap",
+          "cq_cbprem_coinbase_premium_index",
+          "cq_cbprem_coinbase_premium_gap_usdt_adjusted",
+          "cq_cbprem_coinbase_premium_index_usdt_adjusted"
+        ]
+      },
+      "liquidations": {
+        "rows": 7,
+        "fields": [
+          "cq_liq_long_liquidations",
+          "cq_liq_short_liquidations",
+          "cq_liq_long_liquidations_usd",
+          "cq_liq_short_liquidations_usd"
+        ]
+      },
+      "taker-buy-sell-stats": {
+        "rows": 7,
+        "fields": [
+          "cq_taker_taker_buy_volume",
+          "cq_taker_taker_sell_volume",
+          "cq_taker_taker_buy_ratio",
+          "cq_taker_taker_sell_ratio",
+          "cq_taker_taker_buy_sell_ratio"
+        ]
+      }
+    },
+    "last_date": "2026-12-09"
   },
   "itc": {
     "ok": true,
     "http": 200,
-    "fetched_utc": "2026-12-09 22:47",
-    "last_date": "2026-12-09",
-    "rows": 1,
-    "risk_at_close": 0.3099,
-    "close_date": "2026-12-08"
+    "fetched_utc": "2026-12-10 06:52",
+    "last_date": "2026-12-10",
+    "rows": 2,
+    "risk_at_close": 0.3322,
+    "close_date": "2026-12-09"
   },
-  "fetched_utc": "2026-12-09 22:47"
+  "fetched_utc": "2026-12-10 06:52"
 }
