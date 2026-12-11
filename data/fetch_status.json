@@ -55,7 +55,7 @@
     "coinmetrics_price_last": "2026-12-10"
   },
   "btc_price_last": "2026-12-10",
-  "btc_onchain_last": "2026-12-09",
+  "btc_onchain_last": "2026-12-10",
   "fear_greed": {
     "ok": true,
     "last_date": "2026-12-11"
@@ -66,7 +66,7 @@
   },
   "fred_RRPONTSYD": {
     "ok": true,
-    "last_date": "2026-12-10"
+    "last_date": "2026-12-11"
   },
   "fred_WTREGEN": {
     "ok": true,
@@ -74,15 +74,15 @@
   },
   "fred_DGS2": {
     "ok": true,
-    "last_date": "2026-12-09"
+    "last_date": "2026-12-10"
   },
   "fred_DGS10": {
     "ok": true,
-    "last_date": "2026-12-09"
+    "last_date": "2026-12-10"
   },
   "fred_DFF": {
     "ok": true,
-    "last_date": "2026-12-09"
+    "last_date": "2026-12-10"
   },
   "fred_DTWEXBGS": {
     "ok": true,
@@ -98,13 +98,32 @@
   },
   "fred_SP500": {
     "ok": true,
-    "last_date": "2026-12-09"
+    "last_date": "2026-12-10"
   },
   "bgeometrics": {
     "ok": true,
-    "skipped": "nothing due",
-    "calls_today": 0,
-    "last_date": "2026-12-10"
+    "metrics_ok": [
+      "supply-profit",
+      "lth-realized-price",
+      "bitcoin-dominance",
+      "stablecoin-supply",
+      "terminal-price",
+      "etf-btc-total",
+      "etf-flow-btc"
+    ],
+    "metrics_failed": [],
+    "calls_made": 7,
+    "calls_today": 7,
+    "fields": [
+      "btc_dominance",
+      "etf_btc_total",
+      "etf_flow_btc",
+      "lth_realized_price",
+      "stablecoin_supply",
+      "supply_profit",
+      "terminal_price"
+    ],
+    "last_date": "2026-12-11"
   },
   "gold_paxg": {
     "ok": true,
@@ -114,7 +133,7 @@
   "stablecoins_defillama": {
     "ok": true,
     "first": "2017-11-29",
-    "last_date": "2026-12-10"
+    "last_date": "2026-12-11"
   },
   "dvol_deribit": {
     "ok": true,
@@ -131,30 +150,116 @@
   "ecb_eurusd": {
     "ok": true,
     "first": "1999-01-04",
-    "last_date": "2026-12-10",
-    "last": 1.0855
+    "last_date": "2026-12-11",
+    "last": 1.082
   },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 18h ago",
-    "rows": 2515,
-    "first": "2020-01-21",
-    "last_date": "2026-12-09"
+    "symbols": [
+      "BTCUSDT_PERP.A",
+      "BTCUSDC_PERP.A",
+      "BTCUSDT.6",
+      "BTCPERP.6",
+      "BTCUSDT_PERP.3",
+      "BTCUSD_PERP.3",
+      "BTC-PERPETUAL.2",
+      "BTC_USDC-PERPETUAL.2"
+    ],
+    "endpoints": {
+      "open-interest-history": {
+        "symbols": 8,
+        "fields": [
+          "o",
+          "h",
+          "l",
+          "c"
+        ],
+        "first": "2026-11-29"
+      },
+      "funding-rate-history": {
+        "symbols": 8,
+        "fields": [
+          "o",
+          "h",
+          "l",
+          "c"
+        ],
+        "first": "2026-11-29"
+      },
+      "liquidation-history": {
+        "symbols": 6,
+        "fields": [
+          "l",
+          "s"
+        ],
+        "first": "2026-11-29"
+      }
+    },
+    "first": "2026-11-29",
+    "last_date": "2026-12-11"
+  },
+  "cryptoquant_headers": {
+    "x-ratelimit-limit": "10",
+    "x-ratelimit-remaining": "9",
+    "x-ratelimit-reset": "6",
+    "x-credit-cost": "12"
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 18h ago (credit guard)",
-    "last_date": "2026-12-09",
-    "rows": 34
+    "calls_made": 5,
+    "limit_per_call": 7,
+    "endpoints": {
+      "funding-rates": {
+        "rows": 7,
+        "fields": [
+          "cq_funding_funding_rates"
+        ]
+      },
+      "open-interest": {
+        "rows": 7,
+        "fields": [
+          "cq_oi_open_interest"
+        ]
+      },
+      "coinbase-premium-index": {
+        "rows": 7,
+        "fields": [
+          "cq_cbprem_coinbase_premium_gap",
+          "cq_cbprem_coinbase_premium_index",
+          "cq_cbprem_coinbase_premium_gap_usdt_adjusted",
+          "cq_cbprem_coinbase_premium_index_usdt_adjusted"
+        ]
+      },
+      "liquidations": {
+        "rows": 7,
+        "fields": [
+          "cq_liq_long_liquidations",
+          "cq_liq_short_liquidations",
+          "cq_liq_long_liquidations_usd",
+          "cq_liq_short_liquidations_usd"
+        ]
+      },
+      "taker-buy-sell-stats": {
+        "rows": 7,
+        "fields": [
+          "cq_taker_taker_buy_volume",
+          "cq_taker_taker_sell_volume",
+          "cq_taker_taker_buy_ratio",
+          "cq_taker_taker_sell_ratio",
+          "cq_taker_taker_buy_sell_ratio"
+        ]
+      }
+    },
+    "last_date": "2026-12-10"
   },
   "itc": {
     "ok": true,
     "http": 200,
-    "fetched_utc": "2026-12-11 00:46",
+    "fetched_utc": "2026-12-11 23:45",
     "last_date": "2026-12-11",
     "rows": 3,
     "risk_at_close": 0.3071,
     "close_date": "2026-12-10"
   },
-  "fetched_utc": "2026-12-11 00:46"
+  "fetched_utc": "2026-12-11 23:45"
 }
