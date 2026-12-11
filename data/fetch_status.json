@@ -42,7 +42,7 @@
       "FlowOutExNtv"
     ],
     "metrics_missing": [],
-    "last_date": "2026-12-09"
+    "last_date": "2026-12-10"
   },
   "price_check": {
     "days": 30,
@@ -52,13 +52,13 @@
   "kraken": {
     "ok": true,
     "days_filled": 0,
-    "coinmetrics_price_last": "2026-12-09"
+    "coinmetrics_price_last": "2026-12-10"
   },
-  "btc_price_last": "2026-12-09",
+  "btc_price_last": "2026-12-10",
   "btc_onchain_last": "2026-12-09",
   "fear_greed": {
     "ok": true,
-    "last_date": "2026-12-10"
+    "last_date": "2026-12-11"
   },
   "fred_WALCL": {
     "ok": true,
@@ -102,29 +102,14 @@
   },
   "bgeometrics": {
     "ok": true,
-    "metrics_ok": [
-      "nupl",
-      "sth-realized-price",
-      "funding-rate",
-      "open-interest-futures",
-      "sth-sopr"
-    ],
-    "metrics_failed": [],
-    "calls_made": 5,
-    "calls_today": 14,
-    "fields": [
-      "funding_rate",
-      "nupl",
-      "oi_futures",
-      "sth_realized_price",
-      "sth_sopr"
-    ],
-    "last_date": "2026-12-08"
+    "skipped": "nothing due",
+    "calls_today": 0,
+    "last_date": "2026-12-10"
   },
   "gold_paxg": {
     "ok": true,
     "first": "2019-10-30",
-    "last_date": "2026-12-09"
+    "last_date": "2026-12-10"
   },
   "stablecoins_defillama": {
     "ok": true,
@@ -134,14 +119,14 @@
   "dvol_deribit": {
     "ok": true,
     "first": "2021-03-24",
-    "last_date": "2026-12-10"
+    "last_date": "2026-12-11"
   },
   "ohlc_bitstamp": {
     "ok": true,
     "calls": 1,
     "first": "2011-08-18",
-    "last_date": "2026-12-10",
-    "rows": 5594
+    "last_date": "2026-12-11",
+    "rows": 5595
   },
   "ecb_eurusd": {
     "ok": true,
@@ -151,25 +136,25 @@
   },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 16h ago",
+    "skipped": "fetched 18h ago",
     "rows": 2515,
     "first": "2020-01-21",
     "last_date": "2026-12-09"
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 16h ago (credit guard)",
+    "skipped": "fetched 18h ago (credit guard)",
     "last_date": "2026-12-09",
     "rows": 34
   },
   "itc": {
     "ok": true,
     "http": 200,
-    "fetched_utc": "2026-12-10 23:01",
-    "last_date": "2026-12-10",
-    "rows": 2,
-    "risk_at_close": 0.3322,
-    "close_date": "2026-12-09"
+    "fetched_utc": "2026-12-11 00:46",
+    "last_date": "2026-12-11",
+    "rows": 3,
+    "risk_at_close": 0.3071,
+    "close_date": "2026-12-10"
   },
-  "fetched_utc": "2026-12-10 23:01"
+  "fetched_utc": "2026-12-11 00:46"
 }
