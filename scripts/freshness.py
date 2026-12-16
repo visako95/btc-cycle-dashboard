@@ -5,7 +5,9 @@ Used by build_site.py (orange warning at the top of the page, listing each stale
 check_fresh.py (the daily freshness job fails, so GitHub emails you, when a critical source is stale).
 Ages are in days, measured from today (UTC) to the last real value in the committed data files.
 Limits allow for normal publishing lags: FRED's dollar index is weekly, its EUR rate lags about two weeks,
-M2 is monthly.
+M2 is monthly: FRED dates each value to the 1st of its month and the Fed (H.6) publishes the next one on the fourth
+Tuesday two months later, so the last value is normally 80 to 89 days old just before a release. Its limit is 92 days
+(was 75 until 16 Dec 2026, which flagged on-time data every month).
 """
 from pathlib import Path
 
@@ -29,7 +31,7 @@ SOURCES = [
     ("eurusd_ecb.csv", "usd_per_eur", "EUR/USD (ECB reference rate)", 5, False),
     ("macro.csv", "DEXUSEU", "EUR/USD (FRED backup, lags about 2 weeks)", 24, False),
     ("macro.csv", "WALCL", "Fed balance sheet (FRED, weekly)", 14, False),
-    ("macro.csv", "M2SL", "M2 money supply (FRED, monthly)", 75, False),
+    ("macro.csv", "M2SL", "M2 money supply (FRED, monthly)", 92, False),
 ]
 
 
