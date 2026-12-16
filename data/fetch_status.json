@@ -102,9 +102,24 @@
   },
   "bgeometrics": {
     "ok": true,
-    "skipped": "nothing due",
-    "calls_today": 7,
-    "last_date": "2026-12-15"
+    "metrics_ok": [
+      "nupl",
+      "sth-realized-price",
+      "funding-rate",
+      "open-interest-futures",
+      "sth-sopr"
+    ],
+    "metrics_failed": [],
+    "calls_made": 5,
+    "calls_today": 12,
+    "fields": [
+      "funding_rate",
+      "nupl",
+      "oi_futures",
+      "sth_realized_price",
+      "sth_sopr"
+    ],
+    "last_date": "2026-12-14"
   },
   "gold_paxg": {
     "ok": true,
@@ -136,25 +151,25 @@
   },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 15h ago",
+    "skipped": "fetched 16h ago",
     "rows": 2521,
     "first": "2020-01-21",
     "last_date": "2026-12-15"
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 15h ago (credit guard)",
+    "skipped": "fetched 16h ago (credit guard)",
     "last_date": "2026-12-15",
     "rows": 40
   },
   "itc": {
     "ok": true,
     "http": 200,
-    "fetched_utc": "2026-12-16 17:23",
+    "fetched_utc": "2026-12-16 18:27",
     "last_date": "2026-12-16",
     "rows": 8,
     "risk_at_close": 0.2893,
     "close_date": "2026-12-15"
   },
-  "fetched_utc": "2026-12-16 17:23"
+  "fetched_utc": "2026-12-16 18:27"
 }
