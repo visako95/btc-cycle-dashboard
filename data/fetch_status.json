@@ -136,25 +136,25 @@
   },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 1h ago",
+    "skipped": "fetched 4h ago",
     "rows": 2521,
     "first": "2020-01-21",
     "last_date": "2026-12-15"
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 1h ago (credit guard)",
+    "skipped": "fetched 4h ago (credit guard)",
     "last_date": "2026-12-15",
     "rows": 40
   },
   "itc": {
     "ok": true,
     "http": 200,
-    "fetched_utc": "2026-12-16 03:15",
+    "fetched_utc": "2026-12-16 06:51",
     "last_date": "2026-12-16",
     "rows": 8,
     "risk_at_close": 0.2893,
     "close_date": "2026-12-15"
   },
-  "fetched_utc": "2026-12-16 03:15"
+  "fetched_utc": "2026-12-16 06:51"
 }
