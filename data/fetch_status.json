@@ -21,9 +21,9 @@
       "rows_changed": 0
     },
     "SplyExNtv": {
-      "max_pct": 0.0,
-      "date": "2026-05-06",
-      "rows_changed": 0
+      "max_pct": 12.157,
+      "date": "2026-12-11",
+      "rows_changed": 3
     }
   },
   "coinmetrics_api": {
@@ -136,25 +136,25 @@
   },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 9h ago",
+    "skipped": "fetched 10h ago",
     "rows": 2526,
     "first": "2020-01-21",
     "last_date": "2026-12-20"
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 9h ago (credit guard)",
+    "skipped": "fetched 10h ago (credit guard)",
     "last_date": "2026-12-20",
     "rows": 45
   },
   "itc": {
     "ok": true,
     "http": 200,
-    "fetched_utc": "2026-12-21 15:42",
+    "fetched_utc": "2026-12-21 17:18",
     "last_date": "2026-12-21",
     "rows": 13,
     "risk_at_close": 0.3106,
     "close_date": "2026-12-20"
   },
-  "fetched_utc": "2026-12-21 15:42"
+  "fetched_utc": "2026-12-21 17:18"
 }
