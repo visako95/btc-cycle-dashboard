@@ -41,6 +41,9 @@ check(nav is not None, "menu (nav) is missing")
 if nav:
     for h in re.findall(r'href="#([^"]+)"', nav.group(1)):
         check(h in ids, f"menu link #{h} has no target")
+dead = sorted({h for h in re.findall(r'href="#([^"]+)"', html) if h not in ids})
+if dead:   # a dead link in the text is a flaw, not a reason to hold the page back
+    notes.append(f"in-page links without a target: {dead[:5]}")
 dup = [k for k in ids if html.count(f' id="{k}"') > 1]
 check(not dup, f"duplicate element ids: {dup[:5]}")
 
@@ -104,11 +107,14 @@ if plan:
     for st in plan.get("steps", []):
         check(st.get("side") in ("buy", "sell") and st.get("id"), f"malformed plan step: {str(st)[:80]}")
 
-# Checklist: 13 bottom conditions and three columns.
+# Checklist: three columns, whose totals add up to the rows listed (bottom conditions + recovery confirmations).
 bottom = html[html.find('<section id="bottom">'):]
 bottom = bottom[:bottom.find("</section>")]
-check(bottom.count('<div class="bc-row"><div class="bc-name">') >= 15, "bottom checklist rows are missing")
-check(len(re.findall(r'<div class="bc-sum"><b>\d+ / 13</b>', bottom)) == 3, "bottom checklist totals are missing")
+n_rows = bottom.count('<div class="bc-row"><div class="bc-name">')
+totals = re.findall(r'<div class="bc-sum"><b>\d+ / (\d+)</b>.*?recovery: \d+ / (\d+)', bottom, flags=re.S)
+check(n_rows >= 15, "bottom checklist rows are missing")
+check(len(totals) == 3 and all(int(c) >= 13 and int(c) + int(r) == n_rows for c, r in totals),
+      f"bottom checklist totals are missing or do not match its {n_rows} rows")
 
 if problems:
     print("SELF-TEST FAILED:")

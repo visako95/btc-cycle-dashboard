@@ -1907,6 +1907,7 @@ BC_TREND = {
     "Capitulation volume": (0.1, None),
     "Cycle timing": (None, None),
     "Realized price (MVRV)": (0.01, lambda v: f"{v:.2f}"),
+    "Balanced price": (0.01, lambda v: _neg(f"{v - 1:+.0%}")),
     "Puell multiple (miner income)": (0.01, None),
     "Hash ribbon (miner capitulation)": (0.005, None),
     "Risk score (ours, not Cowen's)": (0.003, None),
@@ -1988,6 +1989,12 @@ def bc_rows(ind, W, wk, d):
     if "mvrv" in ind:
         add("On-chain", "Realized price (MVRV)", "price below it, MVRV ≤ 1", ind["mvrv"], "le", 1.0,
             lambda v: f"{v:.2f}" + _neg(f" ({v - 1:+.0%})"))
+    # Balanced price (25 Dec 2026, Ben's yes in chat): needs Bitview, so without it the row shows "no data". A stricter
+    # test than MVRV <= 1 built from the same realised price, so the two rows are related.
+    bv = d.get("bitview")
+    bal = p / balanced_price(ind, btc, bv) if bv is not None and {"realised", "supply"} <= set(ind) else None
+    add("On-chain", "Balanced price", "close at or below it", bal, "le", 1.0,
+        lambda v: _neg(f"{v - 1:+.1%}" if abs(v - 1) < 0.01 else f"{v - 1:+.0%}") + (" below" if v < 1 else " above"))
     if "puell" in ind:
         add("On-chain", "Puell multiple (miner income)", "≤ 0.5", ind["puell"], "le", 0.5, lambda v: f"{v:.2f}")
     if "HashRate" in btc and btc["HashRate"].notna().sum() > 400:
@@ -2169,6 +2176,8 @@ def bottom_checklist_html(ind, W, wk, d, itc_shown=True):
         return cl, (f'<div class="bc-cell {cl}"><span class="bc-v">{r["fmt"](v)}{when}</span>'
                     f'<span class="bc-p">{mark}</span><span class="bc-f">{tag}</span>{trend}</div>')
 
+    has_bal = any(r["name"] == "Balanced price" and not r["s"].empty for r in rows)   # its chart needs Bitview data too
+    bal_txt = '<a href="#balanced">balanced price</a>' if has_bal else "balanced price"
     out, group, counts = [], None, [{k: 0 for k in ("hit", "close", "way", "far", "na", "conf")} for _ in cols]
     ncond = sum(r["kind"] == "cond" for r in rows)
     nconf = len(rows) - ncond
@@ -2254,7 +2263,7 @@ def bottom_checklist_html(ind, W, wk, d, itc_shown=True):
 The percentage is how close it is to the target (100% = hit ✓). "First" is when the row was first hit in that bear market.
 Most rows hit months before the actual low, so a high count says "deep bear", not "the low is today".
 Every cell also shows the direction against 4 weeks earlier: ▲ moving towards the target (or deeper past it), ▼ moving away
-(or weakening after a hit), ■ about the same. Under each total, the 4-week trend counts those arrows for the 13 conditions.</p>
+(or weakening after a hit), ■ about the same. Under each total, the 4-week trend counts those arrows for the {ncond} conditions.</p>
 <div class="bc-legend"><span class="bc-cell hit">hit</span><span class="bc-cell close">80-99%</span><span class="bc-cell way">50-79%</span><span class="bc-cell far">under 50%</span><span class="bc-cell na">no data</span></div>
 <div class="bc"><div class="bc-row bc-headrow"><div class="bc-name"></div>{head}</div>
 {''.join(out)}
@@ -2266,7 +2275,9 @@ Every cell also shows the direction against 4 weeks earlier: ▲ moving towards 
 week, using only data known that week. Dotted line: today's count. {". ".join(lead)}.</p>
 <p class="how">Sources: Coin Metrics (price, MVRV, miner income, hashrate), Bitstamp (volume), alternative.me (Fear &amp; Greed),
 FRED (dollar, yields), gold from PAXG on Kraken and, before Oct 2019, monthly averages (so the 2018 gold cell is approximate),
-DefiLlama (stablecoins). Every row updates daily; a reading older than its limit shows "stale" instead of a value.
+DefiLlama (stablecoins), Bitview (coin days destroyed, for the {bal_txt}). Every row updates
+daily; a reading older than its limit shows "stale" instead of a value. Balanced price and MVRV both start from the realised
+price: balanced price is the stricter test, not an independent one.
 {'Cowen&#39;s ITC risk is shown in its own section (<a href="#itc">ITC risk</a>, from Ben&#39;s ITC plan) and is not one of these rows. ' if itc_shown else ''}The "risk score" row is our own formula from Coin Metrics data (power-law position, Mayer multiple, 1-year return, MVRV,
 MVRV Z-score, Puell), not Cowen's, and its values differ from his. Google search interest is left out (no reliable free feed).
 Context only: none of these rows triggers a buy or a sell.</p></section>"""
@@ -2833,7 +2844,8 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
         section("balanced", "Balanced price",
                 "Realised price minus transferred price: what holders paid for their coins, less what they have already "
                 "spent, weighted by how long coins were held. Bear markets have ended at or below this line. It is a slow "
-                "model, not a floor. Context only: not used by the score, the plan or alerts. Data: coin days destroyed "
+                "model, not a floor. Context only: a row in the <a href=\"#bottom\">bottom checklist</a>, not used by the "
+                "score, the plan or alerts. Data: coin days destroyed "
                 "from Bitview, price and supply from Coin Metrics.", fig, now_)
     if bg is not None and not bg.empty:
         cols = set(bg.columns)

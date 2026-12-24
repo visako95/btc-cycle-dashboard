@@ -270,7 +270,8 @@ def fetch_ecb():
 # Bitview (24 Dec 2026, Ben's yes in chat): a free second source for on-chain data, calculated by the open-source
 # Bitcoin Research Kit from its own Bitcoin node. No key or account; data licensed CC BY 4.0, credit "Bitview
 # (bitview.space)". It promises no uptime, so it is only ever a second source: it checks Coin Metrics' MVRV and Puell
-# multiple and feeds two charts (RHODL ratio, balanced price). No score, plan step or alert trigger is calculated from it.
+# multiple and feeds two charts (RHODL ratio, balanced price) and the balanced price row of the view-only bottom checklist.
+# No score, plan step or alert trigger is calculated from it.
 BITVIEW = "https://bitview.space/api/series/bulk"
 BITVIEW_SERIES = {"price": "price", "mvrv": "mvrv", "puell_multiple": "puell", "rhodl_ratio": "rhodl",
                   "coindays_destroyed_cumulative": "cdd"}   # running total; saved as coin days destroyed per day
