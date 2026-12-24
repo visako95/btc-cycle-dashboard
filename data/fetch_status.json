@@ -135,10 +135,8 @@
     "last": 1.0695
   },
   "bitview": {
-    "ok": true,
-    "first": "2010-07-18",
-    "last_date": "2026-12-23",
-    "rows": 6003
+    "ok": false,
+    "error": "400 Client Error: Bad Request for url: https://bitview.space/api/series/bulk?series=date%2Cprice%2Cmvrv%2Cpuell_multiple%2Crhodl_ratio%2Ccoindays_destroyed_cumulative&index=day1&start=0&format=csv"
   },
   "coinalyze": {
     "ok": true,
@@ -156,11 +154,11 @@
   "itc": {
     "ok": true,
     "http": 200,
-    "fetched_utc": "2026-12-24 22:01",
+    "fetched_utc": "2026-12-24 22:06",
     "last_date": "2026-12-24",
     "rows": 16,
     "risk_at_close": 0.316,
     "close_date": "2026-12-23"
   },
-  "fetched_utc": "2026-12-24 22:01"
+  "fetched_utc": "2026-12-24 22:06"
 }
