@@ -166,10 +166,15 @@ def main():
         warn.append("data that looks wrong: " + "; ".join(dc["sanity"]))
     if (dc.get("price_diff_pct") or 0) > 2:
         warn.append(f"Coin Metrics and Kraken closes differ by {dc['price_diff_pct']}%")
+    sec = dc.get("second") or {}   # Bitview, second source for MVRV and Puell (24 Dec 2026)
+    if sec.get("state") == "differs":
+        warn.append("a second source disagrees: " + str(sec.get("text", "")))
+    second = (", MVRV and Puell match a second source (Bitview)." if sec.get("state") == "ok" else
+              ". The second source for MVRV and Puell (Bitview) was not available.")
     check = ("\n\n⚠️ **Data check failed** (" + "; ".join(warn) + "). Check the price on an exchange and the "
              "dashboard warnings before acting." if warn else
-             "\n\n✔️ Data check: all sources fresh, no implausible jumps, price matches Kraken within 2%. Still confirm the price on your "
-             "exchange before acting.")
+             "\n\n✔️ Data check: all sources fresh, no implausible jumps, price matches Kraken within 2%" + second +
+             " Still confirm the price on your exchange before acting.")
     events = [(eid, title, body + check) for eid, title, body in events]
 
     for eid, title, body in events:

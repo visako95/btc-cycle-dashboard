@@ -13,7 +13,7 @@ from plotly.subplots import make_subplots
 
 from freshness import sanity as sanity_check
 from freshness import exchange_check
-from freshness import ITC, itc_feed
+from freshness import ITC, itc_feed, second_source
 from freshness import stale as stale_sources
 from cycle_dates import (BOTTOMS, CYCLE_COLOURS, GENESIS, HALVINGS, HEIGHT_BEFORE_DATA, MIDTERM_YEARS,
                          NEXT_HALVING_EST, NEXT_HALVING_HEIGHT, PEAKS, SEPT_MIDTERM_HIKES)
@@ -104,6 +104,16 @@ def read(path):
     return pd.read_csv(path, index_col="date", parse_dates=True).sort_index() if path.exists() else None
 
 
+def read_bitview(path):
+    """Bitview file, or None when it is missing or unreadable: an extra source must never stop the page."""
+    try:
+        v = read(path)
+        return v if v is not None and {"rhodl", "cdd"} <= set(v.columns) and v["rhodl"].notna().sum() > 400 else None
+    except Exception as e:  # noqa: BLE001
+        print(f"Bitview file skipped: {type(e).__name__}")
+        return None
+
+
 def tidy_bg(bg):
     """Older fetches stored per-exchange fields as col__field; keep the all-exchange total as the main column."""
     if bg is None:
@@ -121,7 +131,7 @@ def load():
                 bg=tidy_bg(read(CACHE / "bgeometrics.csv")), lic=read(CACHE / "macro_licensed.csv"),
                 cq=read(CACHE / "cryptoquant.csv"), cz=read(CACHE / "coinalyze.csv"), gold=read(DATA / "gold.csv"),
                 stables=read(DATA / "stablecoins.csv"), dvol=read(DATA / "dvol.csv"), ohlc=read(DATA / "ohlc.csv"),
-                ecb=read(DATA / "eurusd_ecb.csv"),
+                ecb=read(DATA / "eurusd_ecb.csv"), bitview=read_bitview(DATA / "bitview.csv"),
                 status=status)
 
 
@@ -730,12 +740,16 @@ def thin(s, keep_days=1100):
     return pd.concat([s[:cut].iloc[::7], s[cut:]])
 
 
-def hline(fig, y, text=None, row=None):
+def hline(fig, y, text=None, row=None, pos="top left"):
     kw = dict(row=row, col=1) if row else {}
     if text:
         kw.update(annotation_text=text, annotation_font=dict(color=TEXT2, size=10),
-                  annotation_position="top left")
+                  annotation_position=pos)
     fig.add_hline(y=y, line=dict(color=NEUTRAL, width=1, dash="dot"), **kw)
+    # On a log axis Plotly reads a label's height as a power of ten (the line itself is fine). Without this, a label meant
+    # for 2.5x sat at 316x and squashed the chart (found 25 Dec 2026).
+    if text and fig.layout["yaxis" + (str(row) if row and row > 1 else "")].type == "log":
+        fig.layout.annotations[-1].y = float(np.log10(y))
 
 
 def two_rows(heights=(0.62, 0.38)):
@@ -910,20 +924,25 @@ def exchange_now(x, notes):
 
 
 # ---------- Into The Cryptoverse BTC risk (09 Dec 2026) ----------
-# Ben's ITC developer API (his Pro plan; ITC's admin confirmed GitHub use; Ben chose to show it openly). Context only:
-# not used by the score, any plan step or any alert. Readings Ben captured from the ITC app on 06 Dec 2026
+# Ben's ITC developer API (his Pro plan). Ben confirmed on 24 Dec 2026 that ITC's admin allows personal use and a public
+# page as long as it is not commercial. Context only: not used by the score, any plan step or any alert. The section, its
+# tile, menu link and mentions leave the page by themselves when the feed ends with the subscription (Ben's choice, 24 Dec
+# 2026); if he renews, they come back. Readings Ben captured from the ITC app on 06 Dec 2026
 # (claude/itc-capture-checklist-v1.md), shown as hollow markers so the record starts before the API did.
 ITC_APP_RISK = [("2026-12-06 10:15", 0.284, 44900), ("2026-12-06 16:55", 0.300, 46800)]   # UTC, risk, BTC price then
 ITC_APP_LADDER = {"2026-12-06 19:14": {0.5: 79750, 0.7: 127808, 1.0: 226992}}             # exit-calculator "current"
 
 
 def itc_html(ind, d, status):
-    """ITC section (table, chart, status line) and an overview tile; (None, None) when the feed was never set up."""
+    """ITC section (table, chart, status line) and an overview tile; (None, None) when the feed was never set up or has
+    ended with the subscription."""
     rec = read(DATA / "itc_btc.csv") if (DATA / "itc_btc.csv").exists() else None
     if rec is None or rec.empty:
         return None, None
     rec = rec.sort_index()
     feed = itc_feed(DATA, datetime.now(timezone.utc).date(), status)
+    if feed["state"] == "ended":
+        return None, None
     r = rec.iloc[-1]
     risk, close, cd = float(r["risk_at_close"]), float(r["close_usd"]), pd.Timestamp(r["close_date"])
     ecb = d.get("ecb")
@@ -957,12 +976,6 @@ def itc_html(ind, d, status):
                    f"Ladder fetched {r['fetched_utc']} UTC. {chg}"
                    + (f" Feed expected to end on {end:%d %b %Y} with the ITC subscription." if cd < end else ""))
         tile = ("ITC risk (Cowen)", f"{risk:.2f}", f"at {cd:%d %b} close")
-    elif feed["state"] == "ended":
-        now_txt = (f"ITC feed ended; last reading {feed['last']:%d %b %Y}. {feed['detail'][0].upper()}{feed['detail'][1:]}. "
-                   f"Risk was {risk:.2f} at the {cd:%d %b %Y} close. The ladder below is from that day; ITC moves it "
-                   "daily, so it gets less accurate with time. If ITC is renewed, the feed restarts by itself (with a "
-                   "new key, update the ITC_API_KEY secret).")
-        tile = ("ITC risk (Cowen)", f"{risk:.2f}", f"last {cd:%d %b}, feed ended")
     else:
         now_txt = (f"⚠ ITC feed problem: {feed['detail']}. Showing the last reading: risk {risk:.2f} at the "
                    f"{cd:%d %b %Y} close.")
@@ -1013,16 +1026,83 @@ def itc_html(ind, d, status):
            "because ITC recalculates its history: today his chart shows the 2021 top at 0.534, but he says it read "
            "about 0.92 at the time, so past values on his chart are not what you would have seen then. Context only: "
            "no plan rule uses it. On 07 Dec 2026 his risk-based buying and selling was tested against this plan, and "
-           "the plan was kept. The feed stops when the ITC subscription ends (expected "
-           f"{end:%d %b %Y}); the record and the last ladder then stay here, marked as ended.")
+           "the plan was kept. This section leaves the page when the ITC subscription ends (expected "
+           f"{end:%d %b %Y}); the dashboard's own score, the plan and the alerts carry on unchanged.")
     cap = ("Top: ITC risk at each daily close (yellow); hollow circles are Ben's readings from the ITC app on 06 Dec. "
            "Grey dashed: this dashboard's own overall score, a different formula that reads lower since 2022. Bottom: "
            "the ladder over time, the BTC price ITC puts at risk 0.3, 0.5, 0.7 and 1.0 (log scale), with the BTC close "
            "in blue; hollow circles are the ITC app's exit calculator on 06 Dec. Dotted line: expected end of the feed. "
-           "Data: Into The Cryptoverse (ITC), shown with Ben's Pro plan.")
+           "Data: Into The Cryptoverse (ITC), shown with Ben's Pro plan, personal and non-commercial.")
     sec = (f'<section id="itc"><h3>Into The Cryptoverse BTC risk (Cowen)</h3><p class="how">{how}</p>'
            f'<p class="now">{now_txt}</p>{table}{html_fig(fig, "itc-fig")}<p class="how">{cap}</p></section>')
     return sec, tile
+
+
+# ---------- Bitview charts (24 Dec 2026, context only: not used by the score, the plan or alerts) ----------
+def balanced_price(ind, btc, bv):
+    """Realised price minus transferred price. Transferred price = the USD value of all coin days destroyed so far (coin
+    days destroyed x that day's price), divided by the supply and by the days since the first block. Checked on 24 Dec
+    2026 against five values published by CoinGlass, Glassnode and CryptoQuant (2022 to 2026): within 0.5%."""
+    usd_days = (bv["cdd"] * btc["PriceUSD"].reindex(bv.index)).fillna(0).cumsum()
+    age = pd.Series((bv.index - G0).days, index=bv.index)
+    transferred = usd_days / (ind["supply"].reindex(bv.index) * age)
+    return (ind["realised"] - transferred).dropna()
+
+
+def balanced_parts(ind, btc, bv):
+    """Figure and "now" text for the balanced price section."""
+    p, rp = ind["price"], ind["realised"]
+    bal = balanced_price(ind, btc, bv)
+    ratio = (p / bal).dropna()
+    fig = two_rows()
+    for s, name, color in ((rp, "Realised price", ORANGE), (bal, "Balanced price", AQUA), (p, "Price", BLUE)):
+        s = s["2011-01-01":]
+        fig.add_trace(line(thin(s).index, thin(s), name, color, 2 if name == "Price" else 1.6), row=1, col=1)
+    r = ratio["2011-01-01":]
+    fig.add_trace(line(thin(r).index, thin(r), "Price / balanced price", TEXT, 1.4, hover="%{y:.2f}x"), row=2, col=1)
+    style(fig, height=440)
+    fig.update_yaxes(type="log", **log_ticks(p["2011-01-01":].values), row=1, col=1)
+    fig.update_yaxes(type="log", tickvals=[0.5, 1, 2, 5, 10, 20], ticktext=["0.5x", "1x", "2x", "5x", "10x", "20x"], row=2, col=1)
+    hline(fig, 1, "1x = at the balanced price", row=2, pos="bottom right")
+    lows = [(pd.Timestamp(x), at(ratio, x)) for x in BOTTOMS]
+    since = ratio[pd.Timestamp(PEAKS[-1]):]
+    m, md = float(since.min()), since.idxmin()
+    reached = (f"This bear market's lowest reading is {m:.2f}x ({md:%d %b %Y}), so "
+               + ("the line has not been reached." if m > 1 else "the line has been reached."))
+    now = (f"Balanced price {usd(bal.iloc[-1])} on {bal.index[-1]:%d %b %Y}; the price is "
+           f"{abs(ratio.iloc[-1] - 1):.0%} {'above' if ratio.iloc[-1] >= 1 else 'below'} it. At the last "
+           f"{len(lows)} bear market lows the price stood at " + ", ".join(f"{x:.2f}x ({d:%Y})" for d, x in lows)
+           + f" of it. {reached}")
+    return fig, now
+
+
+def rhodl_parts(ind, bv):
+    """Figure and "now" text for the RHODL section (30-day average; daily values move about 8% a day)."""
+    p, raw = ind["price"], bv["rhodl"].dropna()
+    s = raw.rolling(30).mean().dropna()["2012-01-01":]
+    tops, lows = [pd.Timestamp(x) for x in PEAKS], [pd.Timestamp(x) for x in BOTTOMS]
+    past = []   # lowest 30-day average between two cycle tops, and how long after that cycle's price low it came
+    for a, z, lo in zip(tops[1:], tops[2:], lows[1:]):
+        w = s[a:z]
+        past.append((lo, float(w.min()), (w.idxmin() - lo).days))
+    cur = s[tops[-1]:]
+    fig = two_rows()
+    pp = p["2012-01-01":]
+    fig.add_trace(line(thin(pp).index, thin(pp), "Price", BLUE), row=1, col=1)
+    fig.add_trace(line(thin(s).index, thin(s), "RHODL ratio, 30-day average", MAGENTA, 1.8), row=2, col=1)
+    style(fig, height=440)
+    fig.update_yaxes(type="log", **log_ticks(pp.values), row=1, col=1)
+    fig.update_yaxes(type="log", tickvals=[100, 1000, 10000, 100000], ticktext=["100", "1k", "10k", "100k"], row=2, col=1)
+    top_low = max(v for _, v, _ in past)
+    hline(fig, top_low, f"past cycles bottomed at {top_low:,.0f} or lower", row=2, pos="bottom right")
+    lag = [n for _, _, n in past]
+    now = (f"30-day average {s.iloc[-1]:,.0f} on {s.index[-1]:%d %b %Y} (that day alone: {raw.iloc[-1]:,.0f}). After the "
+           f"last {len(past)} tops it bottomed at " + ", ".join(f"{v:,.0f} ({d:%Y} low)" for d, v, _ in past)
+           + (f", {min(lag)} to {max(lag)} days after the price low, so it confirms a low late instead of calling it. "
+              if min(lag) > 0 else ". ")
+           + f"Lowest since the {tops[-1]:%Y} top: {cur.min():,.0f} ({cur.idxmin():%d %b %Y})"
+           + (", still above those levels." if cur.min() > top_low else ", inside those levels."))
+    return fig, now
 
 
 def html_fig(fig, div_id):
@@ -2031,7 +2111,7 @@ def _mo(a, b):
     return int(round(abs((pd.Timestamp(b) - pd.Timestamp(a)).days) / 30.44))
 
 
-def bottom_checklist_html(ind, W, wk, d):
+def bottom_checklist_html(ind, W, wk, d, itc_shown=True):
     p = ind["price"]
     rows = bc_rows(ind, W, wk, d)
     today = pd.Timestamp(datetime.now(TZ).date())
@@ -2183,8 +2263,7 @@ week, using only data known that week. Dotted line: today's count. {". ".join(le
 <p class="how">Sources: Coin Metrics (price, MVRV, miner income, hashrate), Bitstamp (volume), alternative.me (Fear &amp; Greed),
 FRED (dollar, yields), gold from PAXG on Kraken and, before Oct 2019, monthly averages (so the 2018 gold cell is approximate),
 DefiLlama (stablecoins). Every row updates daily; a reading older than its limit shows "stale" instead of a value.
-Cowen's ITC risk is shown in its own section (<a href="#itc">ITC risk</a>, from Ben's ITC plan) and is not one of these
-rows. The "risk score" row is our own formula from Coin Metrics data (power-law position, Mayer multiple, 1-year return, MVRV,
+{'Cowen&#39;s ITC risk is shown in its own section (<a href="#itc">ITC risk</a>, from Ben&#39;s ITC plan) and is not one of these rows. ' if itc_shown else ''}The "risk score" row is our own formula from Coin Metrics data (power-law position, Mayer multiple, 1-year return, MVRV,
 MVRV Z-score, Puell), not Cowen's, and its values differ from his. Google search interest is left out (no reliable free feed).
 Context only: none of these rows triggers a buy or a sell.</p></section>"""
 
@@ -2339,7 +2418,8 @@ def build():
     prev_sc = float(ind["score"].iloc[-2]) if len(ind["score"]) > 1 else sc
     chg = f"Since the previous day: price {p.iloc[-1] / p.iloc[-2] - 1:+.1%}, overall score {prev_sc:.2f} → {sc:.2f}."
     verdict = (f"Overall score {sc:.2f}: {zone_txt} (lows {min(lows_sc):.2f}-{max(lows_sc):.2f}, "
-               f"tops {min(tops_sc):.2f}-{max(tops_sc):.2f}). {n_low} of {len(sig)} readings are at or below "
+               f"tops {min(tops_sc):.2f}-{max(tops_sc):.2f}). {(ind['score'] < sc).mean():.0%} of days since "
+               f"{ind['score'].index[0]:%Y} scored lower. {n_low} of {len(sig)} readings are at or below "
                f"their past-low levels; {n_top} at past-top levels.")
     tiles = [("Price", usd(p.iloc[-1]), f"close {last:%d %b %Y}"),
              ("From all-time high", f"{ind['drawdown'].iloc[-1]:.0%}", f"peak {usd(at(p, pk))}, {pk:%d %b %Y}"),
@@ -2354,6 +2434,7 @@ def build():
     if "realised" in ind:
         tiles.append(("Realised price", usd(ind["realised"].iloc[-1]), f"MVRV {ind['mvrv'].iloc[-1]:.2f}"))
     itc_sec, itc_tile = itc_html(ind, d, status)   # Into The Cryptoverse BTC risk (context only)
+    second = second_source(DATA, datetime.now(timezone.utc).date())   # Coin Metrics' MVRV and Puell against Bitview
     if itc_tile:
         tiles.append(itc_tile)
 
@@ -2487,7 +2568,7 @@ with price). Levels drift as time passes. For planning limit orders, not a forec
             f"Sell steps averaged {sells_bt} of the peak close; buy steps averaged {buys_bt} the cycle low.")
     body.append(exit_planner(ind, btc, macro, low_v, d.get("ecb")))
     body.append(buy_plan_html(ind, PW, nh, nxt_buy))
-    body.append(bottom_checklist_html(ind, PW, PWK, d))
+    body.append(bottom_checklist_html(ind, PW, PWK, d, itc_shown=bool(itc_sec)))
     group("pa", "Price action", "Weekly candles with the bull market support band and the long weekly averages: "
           "what price itself is doing, next to the valuation and on-chain readings.")
     body.append(price_action_html(ind, PW, PWK, last))
@@ -2569,7 +2650,8 @@ monthly amounts; never average down with borrowed money.</td></tr>
         section("scores", "Price and on-chain scores (0-1)",
                 "Each input ranked against all earlier history, then averaged. Price: power-law quantile, Mayer "
                 "multiple, 1-year ROI. On-chain: MVRV, MVRV Z-score, Puell multiple. Past cycle lows read 0.05-0.10 "
-                "and tops 0.6-0.95 (this dashboard's own formula).",
+                "and tops 0.6-0.95 (this dashboard's own formula). Cowen's risk uses another formula and scale, so "
+                "compare each number only with its own past.",
                 fig, "Inputs now: " + ", ".join(f"{k} {v:.2f}" for k, v in parts.items()) + ".")
     if itc_sec:
         body.append(itc_sec)
@@ -2619,9 +2701,9 @@ monthly amounts; never average down with borrowed money.</td></tr>
     fig.add_trace(line(thin(ex).index, thin(ex), "Price / 20-week average", ORANGE, hover="%{y:.2f}x"))
     style(fig, log=True, ytitle="x 20W average")
     hline(fig, 1, "1x")
-    hline(fig, BLOWOFF, f"{BLOWOFF}x blow-off")
-    hline(fig, BUBBLE_1, f"{BUBBLE_1}x sell 50%")
-    hline(fig, BUBBLE_2, f"{BUBBLE_2}x sell 50%")
+    hline(fig, BLOWOFF, f"{BLOWOFF}x blow-off", pos="top right")
+    hline(fig, BUBBLE_1, f"{BUBBLE_1}x sell 50%", pos="top right")
+    hline(fig, BUBBLE_2, f"{BUBBLE_2}x sell 50%", pos="top right")
     section("bubble", "Short-term bubble risk",
             "Price divided by its 20-week (140-day) average. Blow-off tops stretched far above it (4.7x in 2013, 3.1x "
             "in 2017); the 2021 and 2025 tops only reached 1.46x and 1.11x.", fig,
@@ -2731,7 +2813,8 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
         section("realised", "Realised price and MVRV",
                 "Realised price is the average price at which every coin last moved: the market's cost basis. MVRV is "
                 "price divided by it; below 1 the average holder is at a loss. Past lows came at 0.7-0.8.",
-                fig, f"Realised price {usd(rp.iloc[-1])}, MVRV {mv.iloc[-1]:.2f} ({mv.index[-1]:%d %b %Y}).")
+                fig, f"Realised price {usd(rp.iloc[-1])}, MVRV {mv.iloc[-1]:.2f} ({mv.index[-1]:%d %b %Y})."
+                + (f" Second source (Bitview) {second['text']}." if second["state"] == "ok" else ""))
         fig = go.Figure()
         fig.add_trace(line(thin(z).index, thin(z), "MVRV Z-score", MAGENTA, hover="%{y:.2f}"))
         style(fig, ytitle="Z")
@@ -2740,6 +2823,14 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
                 "How far market value sits above realised value, in standard deviations. Cycle lows came below 0.",
                 fig, f"Now {z.iloc[-1]:.2f}.")
 
+    bv = d.get("bitview")
+    if bv is not None and {"realised", "supply"} <= set(ind):
+        fig, now_ = balanced_parts(ind, btc, bv)
+        section("balanced", "Balanced price",
+                "Realised price minus transferred price: what holders paid for their coins, less what they have already "
+                "spent, weighted by how long coins were held. Bear markets have ended at or below this line. It is a slow "
+                "model, not a floor. Context only: not used by the score, the plan or alerts. Data: coin days destroyed "
+                "from Bitview, price and supply from Coin Metrics.", fig, now_)
     if bg is not None and not bg.empty:
         cols = set(bg.columns)
         if {"sth_realized_price", "lth_realized_price", "terminal_price"} & cols:
@@ -2789,6 +2880,13 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
                     "Unrealised profit minus loss as a share of market value. Below 0 the market as a whole is under "
                     "water, which has marked cycle lows. Data: BGeometrics.", fig,
                     f"{nu.iloc[-1]:.2f} on {nu.index[-1]:%d %b %Y}.")
+    if bv is not None:
+        fig, now_ = rhodl_parts(ind, bv)
+        section("rhodl", "RHODL ratio",
+                "Money in coins that moved in the past week against money in coins last moved one to two years ago, scaled "
+                "by Bitcoin's age. High means new buyers dominate, as near tops; low means patient holders do, as near "
+                "cycle lows. Daily values jump, so this is the 30-day average. Tops have come lower each cycle. Context "
+                "only: not used by the score, the plan or alerts. Data: Bitview.", fig, now_)
     if "puell" in ind:
         pu = ind["puell"]
         fig = go.Figure()
@@ -3112,13 +3210,16 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
     for r in sorted(sanity_now, key=lambda r: not r["critical"]):
         notes.append(f"{'⚠ Implausible data' if r['critical'] else 'Data check'}: {r['label']} on {r['date']:%d %b %Y}: "
                      f"{r['detail']}. Readings that use it may be wrong until the source corrects it.")
+    if second["state"] == "differs":
+        notes.append(f"⚠ Second-source check: {second['text']}. Verify before acting on the score or a buy step.")
     sc_last = ind["score"].index[-1]
     if (last - sc_last).days > 1:
         notes.append(f"The risk score is from {sc_last:%d %b %Y} because on-chain data is behind the price.")
     if any(k.startswith("fred_") and isinstance(v, dict) and not v.get("ok") for k, v in status.items()):
         notes.append("Macro data (FRED) did not update; liquidity charts may be old.")
     for k, v in status.items():
-        if not k.startswith("fred_") and isinstance(v, dict) and v.get("ok") is False:
+        # Bitview is only a second source with no uptime promise: its state is in the Data status table instead.
+        if not k.startswith("fred_") and k != "bitview" and isinstance(v, dict) and v.get("ok") is False:
             notes.append(f"Source failed on last update: {k}.")
 
     pc = status.get("price_check")
@@ -3131,6 +3232,7 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
                  for r in stale_sources(DATA, datetime.now(timezone.utc).date())]
     plan_state = {"date": str(last.date()), "price": float(p.iloc[-1]), "score": round(sc, 3),
                   "data_check": {"stale": stale_now, "price_diff_pct": (pc or {}).get("max_diff_pct"),
+                                 "second": {"state": second["state"], "text": second["text"]},
                                  "sanity": [f"{r['label']} on {r['date']:%d %b %Y}: {r['detail']}"
                                             + (" (implausible)" if r["critical"] else "") for r in sanity_now]},
                   "zone": "low" if sc <= LOW_ZONE else "top" if sc >= TOP_ZONE else "mid",
@@ -3177,9 +3279,13 @@ greed. Past tops shown in order 2013, 2017, 2021, 2025.</p>
     src.append(("FRED macro", f"{min(fred)} to {max(fred)}" if fred else "n/a"))
     if pc:
         src.append(("Price check vs Kraken", f"max {pc['max_diff_pct']}% over {pc['days']} days"))
+    src.append(("Bitview (second source, RHODL, balanced price)", str(bv.index.max().date()) if bv is not None else "n/a"))
+    src.append(("MVRV and Puell check vs Bitview", {"ok": "✓ ", "differs": "⚠ ", "none": ""}[second["state"]]
+                + second["text"]))
     body.append('<h2 class="group" id="status">Data status</h2><div class="tablewrap"><table class="narrow"><thead>'
                 "<tr><th>Source</th><th>Latest data</th></tr></thead><tbody>"
-                + "".join(f"<tr><td>{a}</td><td class=\"num\">{b_}</td></tr>" for a, b_ in src) + "</tbody></table></div>")
+                + "".join(f'<tr><td>{a}</td><td{"" if len(str(b_)) > 45 else " class=" + chr(34) + "num" + chr(34)}>{b_}</td></tr>'
+                          for a, b_ in src) + "</tbody></table></div>")
 
     now = datetime.now(timezone.utc).astimezone(TZ)
     SITE.mkdir(exist_ok=True)
@@ -3205,9 +3311,10 @@ REFERENCES = [
 
 def render(body, notes, now, last):
     note_html = "".join(f'<div class="note">{n}</div>' for n in notes)
+    has_itc = any('<section id="itc"' in b for b in body)   # the ITC section leaves the page when its feed ends
     nav = "".join(f'<a href="#{sid}">{t}</a>' for sid, t in (("overview", "Overview"), ("plan", "Plan"), ("pa", "Price action"), ("buyplan", "Buy plan"), ("bottom", "Bottom checklist"), ("exit", "Exit planner"), ("monitor", "Cycle break"), ("valuation", "Valuation"), ("itc", "ITC risk"),
                                                               ("onchain", "On-chain"), ("timing", "Cycle timing"),
-                                                              ("macro", "Macro"), ("refs", "Links")))
+                                                              ("macro", "Macro"), ("refs", "Links")) if sid != "itc" or has_itc)
     refs = "".join(f'<li><a href="{u}" rel="noopener">{n}</a>{" - " + d if d else ""}</li>' for n, u, d in REFERENCES)
     return f"""<!DOCTYPE html>
 <html lang="en-GB"><head><meta charset="utf-8">
@@ -3326,6 +3433,8 @@ footer {{ color:{TEXT2}; font-size:12px; border-top:1px solid #2a2a2a; margin-to
 <footer>Data: <a href="https://coinmetrics.io/">Coin Metrics</a> Community Network Data (CC BY-NC 4.0; also exchange balances and flows), with Kraken public prices for days not yet published;
 supply in profit, NUPL, holder cost bases, terminal price, dominance, stablecoin supply, short-term holder SOPR, funding
 rate, futures open interest and spot ETF holdings: <a href="https://bgeometrics.com/">BGeometrics</a> (free tier, personal non-commercial use);
+RHODL ratio, coin days destroyed (used for the balanced price) and the second-source check: <a href="https://bitview.space/">Bitview (bitview.space)</a>,
+<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, averaged and combined here;
 Fear &amp; Greed Index: <a href="https://alternative.me/crypto/fear-and-greed-index/">alternative.me</a>;
 funding, open interest and liquidations: <a href="https://coinalyze.net/">Coinalyze</a>; stablecoin supply:
 <a href="https://defillama.com/stablecoins">DefiLlama</a>; implied volatility: <a href="https://www.deribit.com/">Deribit</a> DVOL;

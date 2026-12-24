@@ -3,6 +3,7 @@ If anything here fails, the workflow stops before deploying, so the last good pa
 Checks the page structure, every chart's data, the plan data the alert emails use, and that key readings are plausible.
 """
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -43,6 +44,21 @@ if nav:
 dup = [k for k in ids if html.count(f' id="{k}"') > 1]
 check(not dup, f"duplicate element ids: {dup[:5]}")
 
+def check_labels(cid, spec):
+    """On a log axis Plotly reads a label's height as a power of ten, and a label far outside the data squashes the whole
+    chart (bubble risk chart, found 25 Dec 2026). Labels must sit within a factor of 20 of the plotted values."""
+    lay = spec.get("layout") or {}
+    for a in lay.get("annotations") or []:
+        ref, y = str(a.get("yref") or "y"), a.get("y")
+        if ref == "paper" or "domain" in ref or (lay.get("yaxis" + ref[1:]) or {}).get("type") != "log" or not isinstance(y, (int, float)):
+            continue
+        ys = [v for tr in spec["data"] if (tr.get("yaxis") or "y") == ref for v in (tr.get("y") or [])
+              if isinstance(v, (int, float)) and v > 0]
+        if ys:
+            check(math.log10(min(ys)) - 1.3 <= y <= math.log10(max(ys)) + 1.3,
+                  f"chart {cid}: label '{a.get('text')}' sits far outside its data and squashes the chart")
+
+
 # Every chart: a placeholder and valid JSON data with no NaN or Infinity.
 specs = re.findall(r'<script type="application/json" id="([^"]+)-spec">(.*?)</script>', html, flags=re.S)
 boxes = re.findall(r'<div id="([^"]+)" class="lazy-plot"', html)
@@ -52,6 +68,7 @@ for cid, js in specs:
     try:
         spec = json.loads(js)
         check(isinstance(spec.get("data"), list) and spec["data"], f"chart {cid} has no traces")
+        check_labels(cid, spec)
     except ValueError as e:
         check(False, f"chart {cid} data is not valid JSON ({e})")
     check("NaN" not in js.replace('"NaN"', "") and "Infinity" not in js, f"chart {cid} contains NaN or Infinity")

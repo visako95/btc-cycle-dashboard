@@ -179,6 +179,56 @@ def exchange_check(data_dir, today, status=None):
     return out
 
 
+# Second source for the on-chain data the rules use (24 Dec 2026, Ben's yes in chat). Coin Metrics' MVRV and Puell
+# multiple are compared with Bitview, which calculates both from its own Bitcoin node. MVRV is compared through the
+# realised price (price / MVRV): the two sources price a wild day a little differently, and that alone would trip a
+# direct comparison. Limits from 2013-2026: the realised price differed by at most 1.3% since 2020 (0.5% since 2023) and
+# the 7-day Puell by at most 6.4% since 2020 (3.6% since 2023), so neither limit has been crossed since 2020.
+# Bitview promises no uptime: when it is missing the answer is "not compared", which is never a failed check.
+SECOND = dict(realised_pct=2.0, puell_pct=8.0, lookback=7, stale_days=4)
+
+
+def second_source(data_dir, today):
+    """Coin Metrics against Bitview over the last 7 shared days: dict(state, text, issues, last).
+    state: 'ok' (they agree), 'differs' (a gap above the limit) or 'none' (could not be compared; text says why)."""
+    data_dir, today = Path(data_dir), pd.Timestamp(today).normalize()
+
+    def none(why, last=None):
+        return dict(state="none", text=f"not compared: {why}", issues=[], last=last)
+
+    f_cm, f_bv = data_dir / "btc.csv", data_dir / "bitview.csv"
+    if not f_cm.exists() or not f_bv.exists():
+        return none("no Bitview data yet")
+    try:
+        b = pd.read_csv(f_cm, index_col=0, parse_dates=True, low_memory=False)
+        v = pd.read_csv(f_bv, index_col=0, parse_dates=True)
+        iss = b["IssTotUSD"].dropna()
+        puell = iss / iss.rolling(365).mean()
+        gaps = {"realised": ((v["price"] / v["mvrv"]) / (b["PriceUSD"] / b["CapMVRVCur"]) - 1) * 100,
+                "puell": (v["puell"].rolling(7).mean() / puell.rolling(7).mean() - 1) * 100}
+        gaps = {k: g[g.abs() < 1e6].dropna() for k, g in gaps.items()}   # drops days either source lacks, and x/0
+        if any(g.empty for g in gaps.values()):
+            return none("no shared days")
+        last = min(g.index[-1] for g in gaps.values())
+        if (today - last).days > SECOND["stale_days"]:
+            return none(f"the last shared day is {last:%d %b %Y}", last)
+        worst, issues = {}, []
+        for k, label, normal in (("realised", "Realised price (used for MVRV)", 1), ("puell", "Puell multiple, 7-day average", 4)):
+            g = gaps[k][last - pd.Timedelta(days=SECOND["lookback"] - 1): last]
+            d = g.abs().idxmax()
+            worst[k] = abs(float(g[d]))
+            if worst[k] > SECOND[f"{k}_pct"]:
+                issues.append(dict(label=label, date=d, detail=f"Coin Metrics and Bitview differ by {worst[k]:.1f}% "
+                                   f"(normal: under {normal}%); one of them is wrong"))
+    except Exception as e:  # noqa: BLE001  a second source must never stop the page or the alerts
+        return none(f"Bitview data unreadable ({type(e).__name__})")
+    if issues:
+        return dict(state="differs", text="; ".join(f"{i['label']}: {i['detail']} ({i['date']:%d %b %Y})" for i in issues),
+                    issues=issues, last=last)
+    return dict(state="ok", issues=[], last=last, text=f"agrees: realised price (used for MVRV) within "
+                f"{worst['realised']:.1f}%, Puell multiple within {worst['puell']:.1f}%, 7 days to {last:%d %b %Y}")
+
+
 # Into The Cryptoverse BTC risk (09 Dec 2026): Cowen's price-based risk ladder from Ben's ITC developer API. Context
 # only, like the exchange charts: notes go to the chart and the freshness log, never to a buy or sell alert, and never
 # fail the daily check. The API key stops working when Ben's ITC subscription ends (expected 05 Jan 2027): from a few
@@ -204,9 +254,9 @@ def itc_feed(data_dir, today, status=None):
     if s.get("ended") or (near_end and not s.get("ok") and last is not None
                           and (today - last).days > ITC["stale_days"]):
         if near_end:
-            why = "ITC no longer accepts the key" if s.get("ended") else "the ITC feed has stopped"
+            why = "ITC no longer accepts the key" if s.get("http") in (401, 402, 403) else "the ITC feed has stopped"
             return dict(state="ended", last=last, detail=f"{why}, as expected when the subscription ends "
-                        f"on {end:%d %b %Y}; the record and the last ladder are kept")
+                        f"on {end:%d %b %Y}; the ITC section is off the page and the record is kept in data/itc_btc.csv")
         return dict(state="problem", last=last, detail=f"ITC rejected the key (HTTP {s.get('http')}) before the "
                     f"expected end on {end:%d %b %Y}: check the ITC subscription or the ITC_API_KEY secret")
     if s and not s.get("ok"):

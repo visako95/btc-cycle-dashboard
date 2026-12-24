@@ -652,6 +652,20 @@ def fetch_itc(price=None):
     status["itc"] = {"ok": True, "http": r.status_code, "fetched_utc": fetched, "last_date": row["date"],
                      "rows": int(len(rec)), "risk_at_close": row.get("risk_at_close"), "close_date": row.get("close_date")}
 
+
+def itc_end(it, today):
+    """The expected end of the ITC feed is not a fault: a rejected key from a few days before the subscription's expected
+    end, or any failure from that date on. Mark it ok (ended) so daily checks stay quiet; check_fresh.py logs it as "info"
+    and the page drops the ITC section. A passing error before the date is still reported as a fault."""
+    from freshness import ITC
+    end, today = pd.Timestamp(ITC["end"]), pd.Timestamp(today)
+    rejected = it.get("http") in (401, 402, 403) and today >= end - pd.Timedelta(days=ITC["grace_days"])
+    if it.get("ok") or "no key" in str(it.get("error", "")) or not (rejected or today >= end):
+        return it
+    return {**it, "ok": True, "ended": True,
+            "note": f"feed ended as expected with the ITC subscription (about {ITC['end']}); record kept"}
+
+
 def probe_coinglass():
     """One-off check of what the CoinGlass key can access (no plan = no data)."""
     key = os.environ.get("COINGLASS_KEY", "").strip()
@@ -771,14 +785,8 @@ def main():
         fetch_itc(btc["PriceUSD"].dropna())
     except Exception as e:  # noqa: BLE001
         status["itc"] = {"ok": False, "error": clean(e, os.environ.get("ITC_API_KEY", ""))}
-    # From a few days before the ITC subscription's expected end, a failing ITC fetch is the expected end of the feed,
-    # not a fault: mark it ok (ended) so daily checks stay quiet; check_fresh.py logs it once a day as "info".
-    from freshness import ITC
-    it = status.get("itc") or {}
-    near_end = datetime.now(timezone.utc).date() >= (pd.Timestamp(ITC["end"]) - pd.Timedelta(days=ITC["grace_days"])).date()
-    if near_end and not it.get("ok") and "no key" not in str(it.get("error", "")):
-        status["itc"] = {**it, "ok": True, "ended": True,
-                         "note": f"feed ended as expected with the ITC subscription (about {ITC['end']}); record kept"}
+    if status.get("itc"):
+        status["itc"] = itc_end(status["itc"], datetime.now(timezone.utc).date())
 
     status["fetched_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     (DATA / "fetch_status.json").write_text(json.dumps(status, indent=2))

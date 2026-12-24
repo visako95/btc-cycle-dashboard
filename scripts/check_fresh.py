@@ -4,7 +4,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from freshness import exchange_check, itc_check, sanity, stale
+from freshness import exchange_check, itc_check, sanity, second_source, stale
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 today = datetime.now(timezone.utc).date()
@@ -27,9 +27,17 @@ itc = itc_check(DATA, today)
 for r in itc:
     kind = "info (ITC, context only)" if r["info"] else "check (ITC, context only)"
     print(f"{kind}: {r['label']} on {r['date']:%Y-%m-%d}: {r['detail']}")
+# Second source (Bitview) for MVRV and Puell: listed, never fails the run. "check" = the two sources disagree, so
+# verify before acting on an alert; "info" = they agree, or Bitview could not be compared today.
+sec = second_source(DATA, today)
+for r in sec["issues"]:
+    print(f"check (second source): {r['label']} on {r['date']:%Y-%m-%d}: {r['detail']}")
+if not sec["issues"]:
+    print(f"info (second source): Bitview {sec['text']}")
 if crit or crit_s:
     print("DATA PROBLEM: " + "; ".join([r["label"] for r in crit] + [r["label"] + " (implausible value)" for r in crit_s]))
     sys.exit(1)
 print(f"Data fresh: {len(bad)} non-critical source(s) behind, 0 critical; {len(san)} sanity note(s)"
       + (f"; {len(ex)} exchange-chart note(s)" if ex else "")
+      + (f"; {len(sec['issues'])} second-source mismatch(es)" if sec["issues"] else "")
       + (f"; {sum(not r['info'] for r in itc)} ITC note(s)" if any(not r["info"] for r in itc) else ""))
