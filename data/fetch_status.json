@@ -156,11 +156,11 @@
   "itc": {
     "ok": true,
     "http": 200,
-    "fetched_utc": "2026-12-24 22:25",
+    "fetched_utc": "2026-12-24 22:31",
     "last_date": "2026-12-24",
     "rows": 16,
     "risk_at_close": 0.316,
     "close_date": "2026-12-23"
   },
-  "fetched_utc": "2026-12-24 22:25"
+  "fetched_utc": "2026-12-24 22:31"
 }
