@@ -236,6 +236,13 @@ def second_source(data_dir, today):
 ITC = dict(end="2027-01-05", grace_days=3, stale_days=3, ladder_jump_pct=10.0)
 
 
+def itc_overrun(today):
+    """Days the ITC feed has outlived its expected end; 0 until 3 days past it. A working key then may mean the paid plan
+    renewed by itself, which Ben does not want to miss."""
+    late = (pd.Timestamp(today).normalize() - pd.Timestamp(ITC["end"])).days
+    return late if late >= 3 else 0
+
+
 def itc_feed(data_dir, today, status=None):
     """State of the ITC feed: dict(state=..., last=Timestamp or None, detail=str).
     state: 'none' (never set up), 'live', 'ended' (key rejected around the expected end), 'problem'."""
@@ -278,6 +285,9 @@ def itc_check(data_dir, today, status=None):
     if f["state"] in ("ended", "problem"):
         out.append(dict(label=label, date=f["last"] if f["last"] is not None else today, detail=f["detail"],
                         info=f["state"] == "ended"))
+    if f["state"] == "live" and itc_overrun(today):
+        out.append(dict(label=label, date=today, info=True, detail=f"the key still works {itc_overrun(today)} days after the "
+                        f"expected end ({pd.Timestamp(ITC['end']):%d %b %Y}); the ITC plan may have renewed, check its billing"))
     rec_f = data_dir / "itc_btc.csv"
     if rec_f.exists():
         rec = pd.read_csv(rec_f).sort_values("date")

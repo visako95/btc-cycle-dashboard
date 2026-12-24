@@ -13,7 +13,7 @@ from plotly.subplots import make_subplots
 
 from freshness import sanity as sanity_check
 from freshness import exchange_check
-from freshness import ITC, itc_feed, second_source
+from freshness import ITC, itc_feed, itc_overrun, second_source
 from freshness import stale as stale_sources
 from cycle_dates import (BOTTOMS, CYCLE_COLOURS, GENESIS, HALVINGS, HEIGHT_BEFORE_DATA, MIDTERM_YEARS,
                          NEXT_HALVING_EST, NEXT_HALVING_HEIGHT, PEAKS, SEPT_MIDTERM_HIKES)
@@ -975,6 +975,10 @@ def itc_html(ind, d, status):
         now_txt = (f"ITC risk <b>{risk:.2f}</b> at the {cd:%d %b %Y} close ({usd(close)}{', ' + eu(close) if eur else ''}). "
                    f"Ladder fetched {r['fetched_utc']} UTC. {chg}"
                    + (f" Feed expected to end on {end:%d %b %Y} with the ITC subscription." if cd < end else ""))
+        late = itc_overrun(datetime.now(timezone.utc).date())
+        if late:
+            now_txt += (f" ⚠ The key still works {late} days after the expected end, so the ITC plan may have renewed: "
+                        "check its billing.")
         tile = ("ITC risk (Cowen)", f"{risk:.2f}", f"at {cd:%d %b} close")
     else:
         now_txt = (f"⚠ ITC feed problem: {feed['detail']}. Showing the last reading: risk {risk:.2f} at the "
