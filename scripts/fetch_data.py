@@ -9,6 +9,7 @@ Sources (all free, no API keys):
 - Kraken public price feed: fills any recent days Coin Metrics has not published
 - alternative.me: Crypto Fear & Greed Index (attribution)
 - FRED, Federal Reserve Bank of St. Louis: macro and liquidity series
+- Bitview (Bitcoin Research Kit): second source that checks MVRV and Puell; RHODL ratio (CC BY 4.0, attribution)
 """
 import io
 import json
@@ -264,6 +265,45 @@ def fetch_ecb():
     s.sort_index().to_frame().to_csv(out)
     status["ecb_eurusd"] = {"ok": True, "first": str(s.index.min().date()), "last_date": str(s.index.max().date()),
                             "last": round(float(s.iloc[-1]), 4)}
+
+
+# Bitview (24 Dec 2026, Ben's yes in chat): a free second source for on-chain data, calculated by the open-source
+# Bitcoin Research Kit from its own Bitcoin node. No key or account; data licensed CC BY 4.0, credit "Bitview
+# (bitview.space)". It promises no uptime, so it is only ever a second source: it checks Coin Metrics' MVRV and Puell
+# multiple and feeds the RHODL chart. No score, plan step or alert trigger is calculated from it.
+BITVIEW = "https://bitview.space/api/series/bulk"
+BITVIEW_SERIES = {"price": "price", "mvrv": "mvrv", "puell_multiple": "puell", "rhodl_ratio": "rhodl"}
+
+
+def bitview_table(text, today):
+    """Check a Bitview reply and return finished days only. Raises on anything short, undated or implausible, so a bad
+    reply never replaces the last good file."""
+    df = pd.read_csv(io.StringIO(text))
+    missing = {"date", *BITVIEW_SERIES} - set(df.columns)
+    if missing:
+        raise RuntimeError(f"Bitview reply lacks {sorted(missing)}; got {list(df.columns)[:8]}")
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df = df.dropna(subset=["date"]).set_index("date").sort_index().rename(columns=BITVIEW_SERIES)
+    df = df[~df.index.duplicated(keep="last")][list(BITVIEW_SERIES.values())].apply(pd.to_numeric, errors="coerce")
+    df = df[(df.index < pd.Timestamp(today)) & (df.index >= "2010-07-18")]   # the last row is the running day
+    if len(df) < 5000:
+        raise RuntimeError(f"Bitview reply has only {len(df)} finished days")
+    r = df.iloc[-365:]
+    for col, lo, hi in (("price", 1000, 1e7), ("mvrv", 0.3, 10), ("puell", 0.02, 20), ("rhodl", 1e-6, 1e9)):
+        if r[col].notna().sum() < 300 or not r[col].dropna().between(lo, hi).all():
+            raise RuntimeError(f"Bitview {col} values missing or outside {lo}-{hi} in the last year")
+    df.index.name = "date"
+    return df
+
+
+def fetch_bitview():
+    """Whole daily history in one small call, so the file is always from one version of the source."""
+    r = get(BITVIEW, params={"series": ",".join(["date", *BITVIEW_SERIES]), "index": "day1", "start": 0,
+                             "format": "csv"}, tries=2, timeout=40)
+    df = bitview_table(r.text, datetime.now(timezone.utc).date())
+    df.to_csv(DATA / "bitview.csv", float_format="%.6g")
+    status["bitview"] = {"ok": True, "first": str(df.index.min().date()), "last_date": str(df.index.max().date()),
+                         "rows": len(df)}
 
 
 def fetch_ohlc():
@@ -704,7 +744,7 @@ def main():
         status["bgeometrics"] = {"ok": False, "error": clean(e, os.environ.get("BGEOMETRICS_KEY", ""))}
     probe_coinglass()
     for name, fn in (("gold_paxg", fetch_gold), ("stablecoins_defillama", fetch_stablecoins), ("dvol_deribit", fetch_dvol),
-                     ("ohlc_bitstamp", fetch_ohlc), ("ecb_eurusd", fetch_ecb)):
+                     ("ohlc_bitstamp", fetch_ohlc), ("ecb_eurusd", fetch_ecb), ("bitview", fetch_bitview)):
         try:
             fn()
         except Exception as e:  # noqa: BLE001
