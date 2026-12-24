@@ -270,9 +270,10 @@ def fetch_ecb():
 # Bitview (24 Dec 2026, Ben's yes in chat): a free second source for on-chain data, calculated by the open-source
 # Bitcoin Research Kit from its own Bitcoin node. No key or account; data licensed CC BY 4.0, credit "Bitview
 # (bitview.space)". It promises no uptime, so it is only ever a second source: it checks Coin Metrics' MVRV and Puell
-# multiple and feeds the RHODL chart. No score, plan step or alert trigger is calculated from it.
+# multiple and feeds two charts (RHODL ratio, balanced price). No score, plan step or alert trigger is calculated from it.
 BITVIEW = "https://bitview.space/api/series/bulk"
-BITVIEW_SERIES = {"price": "price", "mvrv": "mvrv", "puell_multiple": "puell", "rhodl_ratio": "rhodl"}
+BITVIEW_SERIES = {"price": "price", "mvrv": "mvrv", "puell_multiple": "puell", "rhodl_ratio": "rhodl",
+                  "coindays_destroyed_cumulative": "cdd"}   # running total; saved as coin days destroyed per day
 
 
 def bitview_table(text, today):
@@ -285,11 +286,13 @@ def bitview_table(text, today):
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
     df = df.dropna(subset=["date"]).set_index("date").sort_index().rename(columns=BITVIEW_SERIES)
     df = df[~df.index.duplicated(keep="last")][list(BITVIEW_SERIES.values())].apply(pd.to_numeric, errors="coerce")
+    df["cdd"] = df["cdd"].diff()
     df = df[(df.index < pd.Timestamp(today)) & (df.index >= "2010-07-18")]   # the last row is the running day
     if len(df) < 5000:
         raise RuntimeError(f"Bitview reply has only {len(df)} finished days")
     r = df.iloc[-365:]
-    for col, lo, hi in (("price", 1000, 1e7), ("mvrv", 0.3, 10), ("puell", 0.02, 20), ("rhodl", 1e-6, 1e9)):
+    for col, lo, hi in (("price", 1000, 1e7), ("mvrv", 0.3, 10), ("puell", 0.02, 20), ("rhodl", 1e-6, 1e9),
+                        ("cdd", 1e4, 1e11)):
         if r[col].notna().sum() < 300 or not r[col].dropna().between(lo, hi).all():
             raise RuntimeError(f"Bitview {col} values missing or outside {lo}-{hi} in the last year")
     df.index.name = "date"
