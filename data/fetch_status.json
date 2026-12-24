@@ -66,7 +66,7 @@
   },
   "fred_RRPONTSYD": {
     "ok": true,
-    "last_date": "2026-12-23"
+    "last_date": "2026-12-24"
   },
   "fred_WTREGEN": {
     "ok": true,
@@ -134,27 +134,33 @@
     "last_date": "2026-12-24",
     "last": 1.0695
   },
+  "bitview": {
+    "ok": true,
+    "first": "2010-07-18",
+    "last_date": "2026-12-23",
+    "rows": 6003
+  },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 8h ago",
+    "skipped": "fetched 15h ago",
     "rows": 2529,
     "first": "2020-01-21",
     "last_date": "2026-12-23"
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 8h ago (credit guard)",
+    "skipped": "fetched 15h ago (credit guard)",
     "last_date": "2026-12-23",
     "rows": 48
   },
   "itc": {
     "ok": true,
     "http": 200,
-    "fetched_utc": "2026-12-24 15:09",
+    "fetched_utc": "2026-12-24 22:01",
     "last_date": "2026-12-24",
     "rows": 16,
     "risk_at_close": 0.316,
     "close_date": "2026-12-23"
   },
-  "fetched_utc": "2026-12-24 15:09"
+  "fetched_utc": "2026-12-24 22:01"
 }
