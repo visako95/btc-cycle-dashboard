@@ -274,6 +274,8 @@ def fetch_ecb():
 BITVIEW = "https://bitview.space/api/series/bulk"
 BITVIEW_SERIES = {"price": "price", "mvrv": "mvrv", "puell_multiple": "puell", "rhodl_ratio": "rhodl",
                   "coindays_destroyed_cumulative": "cdd"}   # running total; saved as coin days destroyed per day
+BITVIEW_ROWS = 4000   # days per call. Bitview refuses replies above 320,000 bytes (its llms.txt, Dec 2026): 6 series x
+# 8 bytes x 4,000 days = 192,000. Two calls a day until 2032, then three.
 
 
 def bitview_table(text, today):
@@ -300,10 +302,15 @@ def bitview_table(text, today):
 
 
 def fetch_bitview():
-    """Whole daily history in one small call, so the file is always from one version of the source."""
-    r = get(BITVIEW, params={"series": ",".join(["date", *BITVIEW_SERIES]), "index": "day1", "start": 0,
-                             "format": "csv"}, tries=2, timeout=40)
-    df = bitview_table(r.text, datetime.now(timezone.utc).date())
+    """Whole daily history in a few small calls, so the file is always from one version of the source."""
+    today = datetime.now(timezone.utc).date()
+    days = (pd.Timestamp(today) - pd.Timestamp("2009-01-01")).days + 1   # day 0 = 1 Jan 2009; the last one is today
+    lines = []
+    for start in range(500, days, BITVIEW_ROWS):   # day 500 = May 2010, just before the first price
+        part = get(BITVIEW, params={"series": ",".join(["date", *BITVIEW_SERIES]), "index": "day1", "start": start,
+                                    "limit": BITVIEW_ROWS, "format": "csv"}, tries=2, timeout=40).text.splitlines()
+        lines += part if not lines else part[1:]   # one header line only
+    df = bitview_table("\n".join(lines), today)
     df.to_csv(DATA / "bitview.csv", float_format="%.6g")
     status["bitview"] = {"ok": True, "first": str(df.index.min().date()), "last_date": str(df.index.max().date()),
                          "rows": len(df)}
