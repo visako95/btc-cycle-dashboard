@@ -131,8 +131,8 @@
   "ecb_eurusd": {
     "ok": true,
     "first": "1999-01-04",
-    "last_date": "2026-12-30",
-    "last": 1.0597
+    "last_date": "2026-12-31",
+    "last": 1.0585
   },
   "bitview": {
     "ok": true,
@@ -142,25 +142,25 @@
   },
   "coinalyze": {
     "ok": true,
-    "skipped": "fetched 8h ago",
+    "skipped": "fetched 9h ago",
     "rows": 2536,
     "first": "2020-01-21",
     "last_date": "2026-12-30"
   },
   "cryptoquant": {
     "ok": true,
-    "skipped": "fetched 8h ago (credit guard)",
+    "skipped": "fetched 9h ago (credit guard)",
     "last_date": "2026-12-30",
     "rows": 55
   },
   "itc": {
     "ok": true,
     "http": 200,
-    "fetched_utc": "2026-12-31 14:42",
+    "fetched_utc": "2026-12-31 15:48",
     "last_date": "2026-12-31",
     "rows": 23,
     "risk_at_close": 0.3419,
     "close_date": "2026-12-30"
   },
-  "fetched_utc": "2026-12-31 14:42"
+  "fetched_utc": "2026-12-31 15:48"
 }
